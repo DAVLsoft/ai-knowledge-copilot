@@ -1,4 +1,3 @@
-
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, EmailStr, Field, SecretStr, field_validator

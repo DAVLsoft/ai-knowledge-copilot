@@ -1,4 +1,3 @@
-
 from http import HTTPStatus
 from typing import Annotated
 
@@ -61,7 +60,7 @@ async def register(
 
 @router.post(
     "/login",
-    response_model=TokenRead,
+    response_model=TokenRead,  # noqa: FAST001 -- Keep explicit API response contract.
     responses=documented_errors(
         HTTPStatus.UNAUTHORIZED,
         HTTPStatus.TOO_MANY_REQUESTS,
@@ -98,7 +97,7 @@ async def login(
 
 @router.post(
     "/refresh",
-    response_model=TokenRead,
+    response_model=TokenRead,  # noqa: FAST001 -- Keep explicit API response contract.
     responses=documented_errors(HTTPStatus.UNAUTHORIZED),
 )
 async def refresh(

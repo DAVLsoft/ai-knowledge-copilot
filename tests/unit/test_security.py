@@ -25,7 +25,13 @@ async def test_password_hash_roundtrip() -> None:
 
 def test_access_token_roundtrip() -> None:
     user_id = uuid.uuid4()
-    assert decode_access_token(create_access_token(user_id)) == user_id
+    session_id = uuid.uuid4()
+
+    token = create_access_token(user_id, session_id)
+    payload = decode_access_token(token)
+
+    assert payload.user_id == user_id
+    assert payload.session_id == session_id
 
 
 def _encode(payload: dict[str, object]) -> str:
@@ -42,9 +48,17 @@ def test_expired_token_is_rejected() -> None:
 
 def test_token_with_bad_subject_is_rejected() -> None:
     now = datetime.now(UTC)
-    token = _encode({"sub": "not-a-uuid", "iat": now, "exp": now + timedelta(minutes=5)})
+    token = _encode(
+        {
+            "sub": "not-a-uuid",
+            "sid": str(uuid.uuid4()),
+            "type": "access",
+            "iat": now,
+            "exp": now + timedelta(minutes=5),
+        }
+    )
 
-    with pytest.raises(InvalidTokenError, match="Invalid user identifier"):
+    with pytest.raises(InvalidTokenError, match="Invalid token identifiers"):
         decode_access_token(token)
 
 

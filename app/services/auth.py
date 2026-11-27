@@ -142,9 +142,7 @@ async def refresh_auth_session(
     token_hash = hash_refresh_token(refresh_token)
 
     result = await session.execute(
-        select(RefreshSession)
-        .where(RefreshSession.token_hash == token_hash)
-        .with_for_update()
+        select(RefreshSession).where(RefreshSession.token_hash == token_hash).with_for_update()
     )
 
     refresh_session = result.scalar_one_or_none()
@@ -228,4 +226,3 @@ async def revoke_auth_session(
     except Exception:
         await session.rollback()
         raise
-

@@ -1,4 +1,3 @@
-
 import hashlib
 import secrets
 from dataclasses import dataclass
@@ -13,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import settings
 
 ALGORITHM = "HS256"
-ACCESS_TOKEN_TYPE = "access"
+ACCESS_TOKEN_TYPE = "access"  # noqa: S105 -- JWT token type, not a password.
 
 
 @dataclass(frozen=True)
