@@ -203,3 +203,29 @@ async def refresh_auth_session(
         refresh_token=new_refresh_token,
         expires_in=settings.jwt_access_token_expire_minutes * 60,
     )
+
+
+async def revoke_auth_session(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
+) -> None:
+    now = datetime.now(UTC)
+
+    try:
+        await session.execute(
+            update(RefreshSession)
+            .where(
+                RefreshSession.user_id == user_id,
+                RefreshSession.session_id == session_id,
+                RefreshSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+
+        await session.commit()
+
+    except Exception:
+        await session.rollback()
+        raise
+
