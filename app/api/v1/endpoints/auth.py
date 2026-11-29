@@ -7,7 +7,7 @@ from app.api.deps import SessionDep
 from app.core.security import create_access_token
 from app.exception_handlers import documented_errors
 from app.models.user import User
-from app.schemas.auth import RegisterRequest, TokenRead
+from app.schemas.auth import LoginRead, RegisterRequest
 from app.schemas.user import UserRead
 from app.services.auth import authenticate_user, register_user
 
@@ -39,10 +39,13 @@ async def register(data: RegisterRequest, session: SessionDep) -> User:
 async def login(
     form_data: Annotated[LoginForm, Depends()],
     session: SessionDep,
-) -> TokenRead:
+) -> LoginRead:
     user = await authenticate_user(
         session,
         form_data.username,
         form_data.password,
     )
-    return TokenRead(access_token=create_access_token(user.id))
+    return LoginRead(
+        access_token=create_access_token(user.id),
+        user=UserRead.model_validate(user),
+    )
