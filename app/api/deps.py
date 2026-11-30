@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.errors import UnauthorizedError
 from app.core.security import decode_access_token
-from app.db.session import get_session
+from app.db.session import SessionLocal, get_session
 from app.models.document_chunk import EMBEDDING_DIMENSIONS
 from app.models.user import User
 from app.services.ai import (
@@ -54,11 +54,11 @@ def get_embedding_service() -> BatchedEmbeddingService:
     )
 
 
-EmbeddingServiceDep = Annotated[BatchedEmbeddingService, Depends(get_embedding_service)]
-
-
-def get_ai_service(session: SessionDep, embedder: EmbeddingServiceDep) -> AIService:
-    return PgVectorAIService(session=session, embedder=embedder)
+@lru_cache
+def get_ai_service() -> AIService:
+    # Stateless: sessions are opened per operation, so one instance serves all requests
+    # and background ingestion tasks.
+    return PgVectorAIService(session_factory=SessionLocal, embedder=get_embedding_service())
 
 
 StorageDep = Annotated[StorageBackend, Depends(get_storage)]

@@ -1,7 +1,7 @@
 """PostgreSQL + pgvector implementation of `AIService`."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -24,13 +24,19 @@ from app.services.ai.schemas import (
 
 _WORD_RE = re.compile(r"\w+")
 
+SessionFactory = Callable[[], AsyncSession]
+
 
 class PgVectorAIService:
-    """Persists chunk embeddings in PostgreSQL (`pgvector`) and queries them by cosine distance."""
+    """Persists chunk embeddings in PostgreSQL (`pgvector`) and queries them by cosine distance.
+
+    Opens its own short-lived session per operation, so it is safe to call from background
+    tasks that outlive the request-scoped session.
+    """
 
     def __init__(
         self,
-        session: AsyncSession,
+        session_factory: SessionFactory,
         embedder: BatchedEmbeddingService,
         *,
         chunker: RecursiveTextChunker | None = None,
@@ -39,7 +45,7 @@ class PgVectorAIService:
     ) -> None:
         if min(top_k, snippet_length) < 1:
             raise ValueError("top_k and snippet_length must be positive")
-        self._session = session
+        self._session_factory = session_factory
         self._embedder = embedder
         self._chunker = chunker or RecursiveTextChunker()
         self.top_k = top_k
@@ -68,12 +74,10 @@ class PgVectorAIService:
         # never wipe previously stored chunks of a document.
         vectors = await self._embedder.embed_documents([chunk.text for chunk in searchable_chunks])
 
-        async with self._session.begin_nested():
-            await self._session.execute(
+        async with self._session_factory() as session, session.begin():
+            await session.execute(
                 delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
             )
-            await self._session.flush()
-
             orm_chunks = [
                 DocumentChunk(
                     workspace_id=workspace_id,
@@ -89,14 +93,12 @@ class PgVectorAIService:
                 )
                 for idx, (chunk, vector) in enumerate(zip(searchable_chunks, vectors, strict=True))
             ]
-            self._session.add_all(orm_chunks)
-            await self._session.flush()
+            session.add_all(orm_chunks)
 
-        await self._session.commit()
         return IngestionResult(
             document_id=document_id,
             workspace_id=workspace_id,
-            chunk_count=len(orm_chunks),
+            chunk_count=len(searchable_chunks),
         )
 
     async def ask_workspace(
@@ -118,24 +120,24 @@ class PgVectorAIService:
             .order_by(distance_col.asc(), DocumentChunk.chunk_index.asc())
             .limit(self.top_k)
         )
-        rows = (await self._session.execute(stmt)).all()
-
         citations: list[SourceCitation] = []
-        for row in rows:
-            chunk: DocumentChunk = row[0]
-            distance = float(row[1])
-            similarity = max(0.0, min(1.0, round(1.0 - distance, 4)))
-            meta: dict[str, Any] = chunk.metadata_json or {}
-            citations.append(
-                SourceCitation(
-                    document_id=chunk.document_id,
-                    filename=str(meta.get("filename", "")),
-                    chunk_index=chunk.chunk_index,
-                    page_number=meta.get("page_number"),
-                    snippet=chunk.content[: self.snippet_length],
-                    score=similarity,
+        async with self._session_factory() as session:
+            rows = (await session.execute(stmt)).all()
+            for row in rows:
+                chunk: DocumentChunk = row[0]
+                distance = float(row[1])
+                similarity = max(0.0, min(1.0, round(1.0 - distance, 4)))
+                meta: dict[str, Any] = chunk.metadata_json or {}
+                citations.append(
+                    SourceCitation(
+                        document_id=chunk.document_id,
+                        filename=str(meta.get("filename", "")),
+                        chunk_index=chunk.chunk_index,
+                        page_number=meta.get("page_number"),
+                        snippet=chunk.content[: self.snippet_length],
+                        score=similarity,
+                    )
                 )
-            )
 
         return WorkspaceAnswer(
             answer=self._format_answer(citations, chat_history), citations=citations

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_ai_service
 from app.main import app
@@ -86,6 +86,7 @@ async def test_pgvector_extension_and_indexes_exist(db_session: AsyncSession) ->
 
 async def test_ingest_stores_batched_chunks_scoped_to_workspace_and_searches_vectors(
     db_session: AsyncSession,
+    worker_session: async_sessionmaker[AsyncSession],
     tmp_path: Path,
 ) -> None:
     user = await create_user(db_session)
@@ -114,7 +115,7 @@ async def test_ingest_stores_batched_chunks_scoped_to_workspace_and_searches_vec
     provider = RecordingEmbeddingProvider()
     embedder = BatchedEmbeddingService(provider, batch_size=2, dimensions=EMBEDDING_DIMENSIONS)
     service = PgVectorAIService(
-        session=db_session,
+        session_factory=worker_session,
         embedder=embedder,
         chunker=RecursiveTextChunker(chunk_size=6, chunk_overlap=0),
     )
@@ -169,6 +170,7 @@ async def test_ingest_stores_batched_chunks_scoped_to_workspace_and_searches_vec
 
 async def test_reingestion_is_idempotent_and_failed_retry_preserves_previous_chunks(
     db_session: AsyncSession,
+    worker_session: async_sessionmaker[AsyncSession],
     tmp_path: Path,
 ) -> None:
     user = await create_user(db_session)
@@ -186,7 +188,7 @@ async def test_reingestion_is_idempotent_and_failed_retry_preserves_previous_chu
     provider = RecordingEmbeddingProvider()
     embedder = BatchedEmbeddingService(provider, batch_size=2, dimensions=EMBEDDING_DIMENSIONS)
     service = PgVectorAIService(
-        session=db_session,
+        session_factory=worker_session,
         embedder=embedder,
         chunker=RecursiveTextChunker(chunk_size=5, chunk_overlap=0),
     )
@@ -238,6 +240,7 @@ async def test_reingestion_is_idempotent_and_failed_retry_preserves_previous_chu
 async def test_document_upload_and_delete_cascade_chunks_via_api(
     client: AsyncClient,
     db_session: AsyncSession,
+    worker_session: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -257,7 +260,7 @@ async def test_document_upload_and_delete_cascade_chunks_via_api(
 
     def override_ai_service() -> AIService:
         return PgVectorAIService(
-            session=db_session,
+            session_factory=worker_session,
             embedder=embedder,
             chunker=RecursiveTextChunker(chunk_size=6, chunk_overlap=0),
         )

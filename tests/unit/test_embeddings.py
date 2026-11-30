@@ -238,16 +238,16 @@ def test_batched_service_validates_configuration(kwargs: dict[str, object], matc
 async def test_pgvector_service_validation_and_di_factory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    session = MagicMock()
+    session_factory = MagicMock()
     embedder = BatchedEmbeddingService(
         DeterministicEmbeddingProvider(dimensions=EMBEDDING_DIMENSIONS)
     )
 
     with pytest.raises(ValueError, match="positive"):
-        PgVectorAIService(session=session, embedder=embedder, top_k=0)
+        PgVectorAIService(session_factory=session_factory, embedder=embedder, top_k=0)
 
     service = PgVectorAIService(
-        session=session,
+        session_factory=session_factory,
         embedder=embedder,
         chunker=RecursiveTextChunker(chunk_size=32, chunk_overlap=4),
     )
@@ -268,7 +268,9 @@ async def test_pgvector_service_validation_and_di_factory(
     monkeypatch.setattr(settings, "embedding_provider", "deterministic")
     det_service = get_embedding_service()
     assert isinstance(det_service.provider, DeterministicEmbeddingProvider)
-    assert isinstance(get_ai_service(session=session, embedder=det_service), PgVectorAIService)
+    get_ai_service.cache_clear()
+    assert isinstance(get_ai_service(), PgVectorAIService)
+    get_ai_service.cache_clear()
 
     get_embedding_service.cache_clear()
     monkeypatch.setattr(settings, "embedding_provider", "gemini")
