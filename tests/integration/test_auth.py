@@ -57,6 +57,27 @@ async def test_login_returns_working_token(
     body = response.json()
     assert body["token_type"] == "bearer"  # noqa: S105
     assert decode_access_token(body["access_token"]) == user.id
+    profile = body["user"]
+    assert profile["id"] == str(user.id)
+    assert profile["email"] == user.email
+    assert profile["username"] == user.username
+    assert profile["full_name"] == user.full_name
+    assert "hashed_password" not in profile
+
+
+async def test_login_returns_null_full_name_for_new_user(client: AsyncClient) -> None:
+    username = "newprofile"
+    register = await client.post(
+        "/api/v1/register",
+        json={"email": "newprofile@example.com", "username": username, "password": PASSWORD},
+    )
+    assert register.status_code == 201
+
+    response = await client.post("/api/v1/login", data={"username": username, "password": PASSWORD})
+
+    assert response.status_code == 200
+    assert response.json()["user"] == register.json()
+    assert response.json()["user"]["full_name"] is None
 
 
 @pytest.mark.parametrize(
