@@ -13,12 +13,16 @@ class ChatMessage(BaseModel):
     """One previous turn of the conversation, oldest first in `chat_history`."""
 
     model_config = ConfigDict(frozen=True)
+
     role: ChatRole
     content: str = Field(min_length=1)
 
 
-class DocumentChunk(BaseModel):
+class TextChunk(BaseModel):
+    """A normalized text chunk with full source provenance metadata."""
+
     model_config = ConfigDict(frozen=True)
+
     workspace_id: UUID
     document_id: UUID
     filename: str
@@ -30,8 +34,15 @@ class DocumentChunk(BaseModel):
     token_count: int = Field(ge=1)
 
 
+# Backwards-compatible alias for callers importing `DocumentChunk` from `app.services.ai`.
+DocumentChunk = TextChunk
+
+
 class SourceCitation(BaseModel):
+    """A chunk of a workspace document that the answer is based on."""
+
     model_config = ConfigDict(frozen=True)
+
     document_id: UUID
     filename: str
     chunk_index: int = Field(ge=0, description="0-based position of the chunk in the document")
@@ -44,6 +55,7 @@ class SourceCitation(BaseModel):
 
 class IngestionResult(BaseModel):
     model_config = ConfigDict(frozen=True)
+
     document_id: UUID
     workspace_id: UUID
     chunk_count: int = Field(ge=1)
@@ -51,5 +63,6 @@ class IngestionResult(BaseModel):
 
 class WorkspaceAnswer(BaseModel):
     model_config = ConfigDict(frozen=True)
+
     answer: str
     citations: list[SourceCitation] = Field(default_factory=list)

@@ -10,8 +10,16 @@ from app.core.config import settings
 from app.core.errors import UnauthorizedError
 from app.core.security import decode_access_token
 from app.db.session import get_session
+from app.models.document_chunk import EMBEDDING_DIMENSIONS
 from app.models.user import User
-from app.services.ai import AIService, StubAIService
+from app.services.ai import (
+    AIService,
+    BatchedEmbeddingService,
+    DeterministicEmbeddingProvider,
+    EmbeddingProvider,
+    GeminiEmbeddingProvider,
+    PgVectorAIService,
+)
 from app.services.storage import LocalStorage, StorageBackend
 from app.services.user import get_user
 
@@ -23,8 +31,34 @@ def get_storage() -> StorageBackend:
 
 
 @lru_cache
-def get_ai_service() -> AIService:
-    return StubAIService()
+def get_embedding_service() -> BatchedEmbeddingService:
+    provider: EmbeddingProvider
+    if settings.embedding_provider == "gemini":
+        api_key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else ""
+        provider = GeminiEmbeddingProvider(
+            api_key=api_key,
+            model=settings.gemini_embedding_model,
+            dimensions=EMBEDDING_DIMENSIONS,
+            base_url=settings.gemini_base_url,
+            timeout_seconds=settings.embedding_timeout_seconds,
+        )
+    else:
+        provider = DeterministicEmbeddingProvider(dimensions=EMBEDDING_DIMENSIONS)
+
+    return BatchedEmbeddingService(
+        provider=provider,
+        batch_size=settings.embedding_batch_size,
+        dimensions=EMBEDDING_DIMENSIONS,
+        max_retries=settings.embedding_max_retries,
+        base_delay_seconds=settings.embedding_retry_base_delay,
+    )
+
+
+EmbeddingServiceDep = Annotated[BatchedEmbeddingService, Depends(get_embedding_service)]
+
+
+def get_ai_service(session: SessionDep, embedder: EmbeddingServiceDep) -> AIService:
+    return PgVectorAIService(session=session, embedder=embedder)
 
 
 StorageDep = Annotated[StorageBackend, Depends(get_storage)]
