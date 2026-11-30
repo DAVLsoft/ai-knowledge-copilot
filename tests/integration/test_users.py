@@ -1,8 +1,11 @@
 import uuid
+from datetime import datetime
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import create_access_token
 from tests.integration.factories import create_user
 
 
@@ -41,3 +44,38 @@ async def test_get_unknown_user_returns_404(client: AsyncClient) -> None:
     response = await client.get(f"/api/v1/users/{uuid.uuid4()}")
     assert response.status_code == 404
     assert response.json() == {"detail": "User not found"}
+
+
+async def test_get_me_returns_current_user(client: AsyncClient, db_session: AsyncSession) -> None:
+    other_user = await create_user(db_session)
+    user = await create_user(db_session, email="current@example.com", username="current")
+    token = create_access_token(user.id)
+
+    response = await client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == str(user.id)
+    assert body["email"] == user.email
+    assert body["username"] == user.username
+    assert body["full_name"] == user.full_name
+    assert body["is_active"] is True
+    assert datetime.fromisoformat(body["created_at"]) == user.created_at
+    assert datetime.fromisoformat(body["updated_at"]) == user.updated_at
+    assert "hashed_password" not in body
+
+    by_id = await client.get(f"/api/v1/users/{other_user.id}")
+    assert by_id.status_code == 200
+    assert by_id.json()["id"] == str(other_user.id)
+
+
+@pytest.mark.parametrize("token", [None, "not-a-jwt"], ids=["missing", "invalid"])
+async def test_get_me_rejects_missing_or_invalid_token(
+    client: AsyncClient, token: str | None
+) -> None:
+    headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+
+    response = await client.get("/api/v1/users/me", headers=headers)
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"

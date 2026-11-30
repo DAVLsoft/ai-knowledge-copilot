@@ -108,7 +108,6 @@ async def test_register_handles_commit_integrity_race_and_reraises_other_errors(
     with pytest.raises(IntegrityError):
         await auth_service.register_user(db_session, request)
 
-
 async def test_login_returns_working_token_for_email_and_username(
     client: AsyncClient,
     db_session: AsyncSession,

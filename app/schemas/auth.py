@@ -2,6 +2,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, EmailStr, Field, SecretStr, field_validator
 
+from app.schemas.user import UserRead
+
 
 def validate_password_size(value: SecretStr) -> SecretStr:
     if len(value.get_secret_value().encode("utf-8")) > 72:
@@ -36,3 +38,7 @@ class RegisterRequest(BaseModel):
 class TokenRead(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"  # noqa: S105 -- OAuth scheme, not a secret.
+
+
+class LoginRead(TokenRead):
+    user: UserRead
