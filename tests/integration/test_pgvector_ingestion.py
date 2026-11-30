@@ -200,7 +200,7 @@ async def test_reingestion_is_idempotent_and_failed_retry_preserves_previous_chu
     assert first.chunk_count == 4
 
     # Re-ingest the same document_id with shorter text (1 chunk): old chunks must be replaced.
-    file_path.write_text("Updated concise runbook.", encoding="utf-8")
+    file_path.write_text("New short guide.", encoding="utf-8")
     second = await service.ingest_document(
         document_id=doc.id,
         workspace_id=workspace.id,
@@ -214,7 +214,7 @@ async def test_reingestion_is_idempotent_and_failed_retry_preserves_previous_chu
     ).all()
     assert len(chunks_after_replace) == 1
     assert chunks_after_replace[0].chunk_index == 0
-    assert chunks_after_replace[0].content == "Updated concise runbook."
+    assert chunks_after_replace[0].content == "New short guide."
 
     # Simulate embedding provider failure during another re-ingestion: existing chunk stays intact.
     file_path.write_text("Unreachable content when provider is down.", encoding="utf-8")
@@ -232,7 +232,7 @@ async def test_reingestion_is_idempotent_and_failed_retry_preserves_previous_chu
         await db_session.scalars(select(DocumentChunk).where(DocumentChunk.document_id == doc.id))
     ).all()
     assert len(chunks_after_failure) == 1
-    assert chunks_after_failure[0].content == "Updated concise runbook."
+    assert chunks_after_failure[0].content == "New short guide."
 
 
 async def test_document_upload_and_delete_cascade_chunks_via_api(
