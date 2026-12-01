@@ -2,9 +2,10 @@ import logging
 import uuid
 from contextlib import suppress
 from pathlib import Path
+from typing import Literal
 
 from fastapi import UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
@@ -217,16 +218,45 @@ async def get_documents(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
+    *,
+    offset: int = 0,
+    limit: int = 50,
+    search: str | None = None,
+    status: DocumentStatus | None = None,
+    file_format: Literal["pdf", "docx", "txt", "md"] | None = None,
+    sort_by: Literal["filename", "status", "created_at", "updated_at"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
 ) -> list[Document]:
     await get_workspace(session, workspace_id, user_id)
 
-    result = await session.execute(
-        select(Document)
-        .where(Document.workspace_id == workspace_id)
-        .order_by(Document.created_at.desc())
-    )
+    query = select(Document).where(Document.workspace_id == workspace_id)
 
-    return list(result.scalars().all())
+    if search and search.strip():
+        query = query.where(Document.filename.ilike(f"%{search.strip()}%"))
+
+    if status is not None:
+        query = query.where(Document.status == status)
+
+    if file_format is not None:
+        query = query.where(func.lower(Document.filename).like(f"%.{file_format}"))
+
+    sort_columns = {
+        "filename": Document.filename,
+        "status": Document.status,
+        "created_at": Document.created_at,
+        "updated_at": Document.updated_at,
+    }
+
+    sort_column = sort_columns[sort_by]
+
+    if sort_order == "desc":
+        query = query.order_by(sort_column.desc(), Document.id)
+    else:
+        query = query.order_by(sort_column.asc(), Document.id)
+
+    result = await session.scalars(query.offset(offset).limit(limit))
+
+    return list(result.all())
 
 
 async def delete_document(
@@ -251,12 +281,14 @@ async def delete_document(
 
     storage_key = document.file_path
     file_content: bytes | None = None
-
-    if await storage.exists(storage_key):
-        with suppress(FileNotFoundError):
-            file_content = await storage.read(storage_key)
+    deletion_attempted = False
 
     try:
+        if await storage.exists(storage_key):
+            with suppress(FileNotFoundError):
+                file_content = await storage.read(storage_key)
+
+        deletion_attempted = True
         await storage.delete(storage_key)
 
         await session.delete(document)
@@ -265,7 +297,7 @@ async def delete_document(
     except Exception:
         await session.rollback()
 
-        if file_content is not None:
+        if deletion_attempted and file_content is not None:
             try:
                 await storage.save(storage_key, file_content)
             except Exception:

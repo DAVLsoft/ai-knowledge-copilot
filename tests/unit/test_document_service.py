@@ -348,9 +348,10 @@ async def test_get_documents_success(
     documents = [MagicMock(spec=Document), MagicMock(spec=Document)]
 
     documents_result = MagicMock()
-    documents_result.scalars.return_value.all.return_value = documents
+    documents_result.all.return_value = documents
 
-    session.execute = AsyncMock(side_effect=[workspace_result, documents_result])
+    session.execute = AsyncMock(return_value=workspace_result)
+    session.scalars = AsyncMock(return_value=documents_result)
 
     found = await document_service.get_documents(
         session=cast(AsyncSession, session),
@@ -359,7 +360,8 @@ async def test_get_documents_success(
     )
 
     assert found == documents
-    assert session.execute.await_count == 2
+    session.execute.assert_awaited_once()
+    session.scalars.assert_awaited_once()
 
 
 async def test_delete_document_removes_database_record_and_file(
