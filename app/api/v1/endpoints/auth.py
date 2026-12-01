@@ -29,13 +29,22 @@ router = APIRouter(tags=["auth"], responses=documented_errors(HTTPStatus.UNPROCE
     "/register",
     status_code=status.HTTP_201_CREATED,
     response_model=UserRead,
-    responses=documented_errors(HTTPStatus.CONFLICT),
+    responses=documented_errors(
+        HTTPStatus.BAD_REQUEST,
+        HTTPStatus.CONFLICT,
+    ),
 )
 async def register(data: RegisterRequest, session: SessionDep) -> User:
     return await register_user(session, data)
 
 
-@router.post("/login", responses=documented_errors(HTTPStatus.UNAUTHORIZED))
+@router.post(
+    "/login",
+    responses=documented_errors(
+        HTTPStatus.BAD_REQUEST,
+        HTTPStatus.UNAUTHORIZED,
+    ),
+)
 async def login(
     form_data: Annotated[LoginForm, Depends()],
     session: SessionDep,
