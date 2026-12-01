@@ -22,17 +22,6 @@ from app.services.document import retry_document
 from tests.integration.factories import PASSWORD, create_user, create_workspace
 
 
-@pytest.fixture
-def worker_session(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The worker gets its own session on the connection holding this test's outer transaction.
-    factory = async_sessionmaker(
-        db_session.bind,
-        expire_on_commit=False,
-        join_transaction_mode="create_savepoint",
-    )
-    monkeypatch.setattr("app.services.document.SessionLocal", factory)
-
-
 @pytest.mark.usefixtures("worker_session")
 async def test_upload_document(
     client: AsyncClient,

@@ -1,7 +1,7 @@
 """add document failure reason
 
 Revision ID: 4a7ac8ac4d01
-Revises: 9cb5facb558f
+Revises: a4c91e7b2d10
 Create Date: 2026-11-27 07:14:16.232747+00:00
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "4a7ac8ac4d01"
-down_revision: str | Sequence[str] | None = "9cb5facb558f"
+down_revision: str | Sequence[str] | None = "a4c91e7b2d10"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -29,7 +29,7 @@ This README explains how the project is organised and how to work with it day to
 |------|---------------------|
 | Python 3.13 | Language |
 | FastAPI | Web framework (HTTP API, auto-generated docs) |
-| PostgreSQL 18 | Database |
+| PostgreSQL 18 + pgvector | Database & vector similarity search (HNSW index) |
 | SQLAlchemy 2 (async) + asyncpg | Talking to the database from Python |
 | Alembic | Database migrations (versioned schema changes) |
 | Pydantic / pydantic-settings | Data validation and configuration |
@@ -328,11 +328,13 @@ Package [`app/services/ai/`](app/services/ai/). Routes depend on the `AIService`
 | Module | Content |
 |--------|---------|
 | `interface.py` | `AIService` protocol: `ingest_document(document_id, workspace_id, file_path, filename) -> IngestionResult` and `ask_workspace(workspace_id, query, chat_history) -> WorkspaceAnswer` |
-| `schemas.py` | Pydantic models: `ChatMessage`, `DocumentChunk`, `SourceCitation` (`document_id`, `filename`, `chunk_index`, `page_number`, `snippet`, `score`), `IngestionResult`, `WorkspaceAnswer` |
+| `schemas.py` | Pydantic models: `ChatMessage`, `TextChunk` (`DocumentChunk` alias), `SourceCitation`, `IngestionResult`, `WorkspaceAnswer` |
 | `extractors.py` | Modular extractors for `.pdf`, `.docx`, `.txt`, and `.md` with encoding fallback, Unicode/whitespace normalization, and `DocumentParsingError` handling |
-| `chunker.py` | `RecursiveTextChunker(chunk_size, chunk_overlap)`: token-aware recursive splitter attaching provenance metadata to every `DocumentChunk` |
+| `chunker.py` | `RecursiveTextChunker(chunk_size, chunk_overlap)`: token-aware recursive splitter attaching provenance metadata to every `TextChunk` |
+| `embeddings.py` | `BatchedEmbeddingService` (batching + exponential backoff retry) with `GeminiEmbeddingProvider` (`gemini-embedding-001`, 768-d MRL) and offline `DeterministicEmbeddingProvider` |
+| `service.py` | `PgVectorAIService`: transactional chunk & vector persistence in `document_chunks` (idempotent re-ingestion, cascade delete) and workspace-scoped cosine search |
 | `exceptions.py` | `DocumentParsingError` (422), `EmbeddingServiceError` (502), `LLMGenerationError` (502), `LLMTimeoutError` (504); all inherit from `AIServiceError` |
-| `stub.py` | `StubAIService`: deterministic in-memory retrieval backed by the real extractors and chunker |
+| `stub.py` | `StubAIService`: lightweight in-memory test double used by default in unit/unrelated route tests |
 
 The errors are handled by the global exception handler, so routes need no `try/except`:
 
@@ -350,7 +352,7 @@ How the stub behaves:
 - `ask_workspace` ranks the chunks of that workspace only, by word overlap with the query, and returns up to 3 `SourceCitation`s plus a deterministic summary answer. The same input always gives the same output.
 - The index lives in process memory: it is lost on restart and is not shared between workers.
 
-When the real implementation is ready, make `get_ai_service()` in `app/api/deps.py` return it. Routes and tests stay unchanged.
+Set `EMBEDDING_PROVIDER=gemini` and `GEMINI_API_KEY=...` in `.env` to use Google Gemini (`gemini-embedding-001`, 768 dimensions); keep `EMBEDDING_PROVIDER=deterministic` for offline local development without an API key.
 
 ---
 
