@@ -14,8 +14,8 @@ from app.core.config import settings
 from app.core.errors import UnauthorizedError
 from app.core.security import decode_access_token
 from app.db.session import SessionLocal, get_session
-from app.models.refresh_session import RefreshSession
 from app.models.document_chunk import EMBEDDING_DIMENSIONS
+from app.models.refresh_session import RefreshSession
 from app.models.user import User
 from app.services.ai import (
     AIService,
