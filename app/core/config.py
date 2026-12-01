@@ -20,6 +20,11 @@ class Settings(BaseSettings):
 
     jwt_secret_key: SecretStr
     jwt_access_token_expire_minutes: int = Field(default=30, gt=0)
+    jwt_refresh_token_expire_days: int = Field(default=7, gt=0)
+
+    auth_rate_limit_window_seconds: int = Field(default=60, gt=0)
+    auth_login_rate_limit: int = Field(default=5, gt=0)
+    auth_register_rate_limit: int = Field(default=3, gt=0)
 
     @field_validator("jwt_secret_key")
     @classmethod
