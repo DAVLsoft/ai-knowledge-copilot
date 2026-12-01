@@ -9,7 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import get_ai_service
+from app.api.deps import get_ai_service, get_storage
 from app.main import app
 from app.models.document import Document, DocumentStatus
 from app.models.document_chunk import EMBEDDING_DIMENSIONS, DocumentChunk
@@ -22,6 +22,7 @@ from app.services.ai import (
     PgVectorAIService,
     RecursiveTextChunker,
 )
+from app.services.storage import LocalStorage
 from tests.integration.factories import PASSWORD, create_user, create_workspace
 from tests.unit.document_builders import build_pdf_bytes
 
@@ -244,7 +245,7 @@ async def test_document_upload_and_delete_cascade_chunks_via_api(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr("app.storage.local.settings.uploads_dir", tmp_path)
+    local_storage = LocalStorage(tmp_path)
 
     user = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=user.id)
@@ -268,6 +269,7 @@ async def test_document_upload_and_delete_cascade_chunks_via_api(
     overrides: dict[Callable[..., Any], Callable[..., Any]] = {
         **app.dependency_overrides,
         get_ai_service: override_ai_service,
+        get_storage: lambda: local_storage,
     }
     monkeypatch.setattr(app, "dependency_overrides", overrides)
 
