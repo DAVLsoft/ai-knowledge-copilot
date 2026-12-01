@@ -1,8 +1,9 @@
+import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +28,20 @@ class AuthTokenPair:
     access_token: str
     refresh_token: str
     expires_in: int
+
+
+async def _lock_auth_session(
+    session: AsyncSession,
+    session_id: uuid.UUID,
+) -> None:
+    """Acquire a transaction-level lock for an authentication session."""
+    lock_key = int.from_bytes(
+        hashlib.blake2b(session_id.bytes, digest_size=8).digest(),
+        byteorder="big",
+        signed=True,
+    )
+
+    await session.execute(select(func.pg_advisory_xact_lock(lock_key)))
 
 
 def is_duplicate_identity(exc: IntegrityError) -> bool:
@@ -142,28 +157,38 @@ async def refresh_auth_session(
     token_hash = hash_refresh_token(refresh_token)
 
     result = await session.execute(
+        select(RefreshSession.session_id).where(RefreshSession.token_hash == token_hash)
+    )
+    session_id = result.scalar_one_or_none()
+
+    if session_id is None:
+        raise UnauthorizedError("Invalid refresh token")
+
+    await _lock_auth_session(session, session_id)
+
+    refresh_session_result = await session.execute(
         select(RefreshSession).where(RefreshSession.token_hash == token_hash).with_for_update()
     )
-
-    refresh_session = result.scalar_one_or_none()
+    refresh_session = refresh_session_result.scalar_one_or_none()
 
     if refresh_session is None:
         raise UnauthorizedError("Invalid refresh token")
+
+    if refresh_session.revoked_at is not None:
+        raise UnauthorizedError("Refresh session has been revoked")
 
     if refresh_session.consumed_at is not None:
         await session.execute(
             update(RefreshSession)
             .where(
                 RefreshSession.session_id == refresh_session.session_id,
+                RefreshSession.user_id == refresh_session.user_id,
                 RefreshSession.revoked_at.is_(None),
             )
             .values(revoked_at=now)
         )
         await session.commit()
         raise UnauthorizedError("Refresh token reuse detected")
-
-    if refresh_session.revoked_at is not None:
-        raise UnauthorizedError("Refresh session has been revoked")
 
     if refresh_session.expires_at <= now:
         raise UnauthorizedError("Refresh token has expired")
@@ -182,7 +207,6 @@ async def refresh_auth_session(
     )
 
     refresh_session.replaced_by_token_id = new_refresh_session_id
-
     session.add(new_refresh_session)
 
     try:
@@ -211,6 +235,8 @@ async def revoke_auth_session(
     now = datetime.now(UTC)
 
     try:
+        await _lock_auth_session(session, session_id)
+
         await session.execute(
             update(RefreshSession)
             .where(

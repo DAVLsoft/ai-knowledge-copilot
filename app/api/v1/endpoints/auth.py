@@ -7,7 +7,7 @@ from app.api.deps import CurrentAuth, CurrentUser, SessionDep
 from app.core.config import settings
 from app.exception_handlers import documented_errors
 from app.models.user import User
-from app.schemas.auth import RefreshRequest, RegisterRequest, TokenRead
+from app.schemas.auth import LoginRead, RefreshRequest, RegisterRequest, TokenRead
 from app.schemas.user import UserRead
 from app.services.auth import (
     authenticate_user,
@@ -60,7 +60,7 @@ async def register(
 
 @router.post(
     "/login",
-    response_model=TokenRead,  # noqa: FAST001 -- Keep explicit API response contract.
+    response_model=LoginRead,  # noqa: FAST001 -- Keep explicit API response contract.
     responses=documented_errors(
         HTTPStatus.UNAUTHORIZED,
         HTTPStatus.TOO_MANY_REQUESTS,
@@ -70,7 +70,7 @@ async def login(
     form_data: Annotated[LoginForm, Depends()],
     session: SessionDep,
     request: Request,
-) -> TokenRead:
+) -> LoginRead:
     client_ip = request.client.host if request.client else "unknown"
 
     await enforce_rate_limit(
@@ -88,10 +88,11 @@ async def login(
 
     token_pair = await create_auth_session(session, user)
 
-    return TokenRead(
+    return LoginRead(
         access_token=token_pair.access_token,
         refresh_token=token_pair.refresh_token,
         expires_in=token_pair.expires_in,
+        user=UserRead.model_validate(user),
     )
 
 
@@ -133,7 +134,7 @@ async def logout(
 
 
 @router.get(
-    "/me",
+    "/auth/me",
     response_model=UserRead,
     responses=documented_errors(HTTPStatus.UNAUTHORIZED),
 )

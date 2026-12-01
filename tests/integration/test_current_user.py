@@ -91,7 +91,7 @@ async def test_me_returns_current_user(
     tokens = await create_auth_session(db_session, user)
 
     response = await client.get(
-        "/api/v1/me",
+        "/api/v1/auth/me",
         headers={"Authorization": f"Bearer {tokens.access_token}"},
     )
 
@@ -106,7 +106,7 @@ async def test_me_returns_current_user(
 
 
 async def test_me_without_token_returns_401(client: AsyncClient) -> None:
-    response = await client.get("/api/v1/me")
+    response = await client.get("/api/v1/auth/me")
 
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"

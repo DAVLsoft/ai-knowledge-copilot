@@ -1,18 +1,27 @@
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.core.config import settings
+from app.core.errors import UnauthorizedError
 from app.core.security import (
     create_refresh_token,
     decode_access_token,
     hash_refresh_token,
 )
 from app.models.refresh_session import RefreshSession
+from app.models.user import User
+from app.services.auth import (
+    AuthTokenPair,
+    create_auth_session,
+    refresh_auth_session,
+    revoke_auth_session,
+)
 from tests.integration.factories import PASSWORD, create_user
 
 
@@ -89,6 +98,29 @@ async def test_login_returns_working_token(
     assert refresh_session.consumed_at is None
     assert refresh_session.revoked_at is None
     assert refresh_session.expires_at is not None
+
+    profile = body["user"]
+
+    assert profile["id"] == str(user.id)
+    assert profile["email"] == user.email
+    assert profile["username"] == user.username
+    assert profile["full_name"] == user.full_name
+    assert "hashed_password" not in profile
+
+
+async def test_login_returns_null_full_name_for_new_user(client: AsyncClient) -> None:
+    username = "newprofile"
+    register = await client.post(
+        "/api/v1/register",
+        json={"email": "newprofile@example.com", "username": username, "password": PASSWORD},
+    )
+    assert register.status_code == 201
+
+    response = await client.post("/api/v1/login", data={"username": username, "password": PASSWORD})
+
+    assert response.status_code == 200
+    assert response.json()["user"] == register.json()
+    assert response.json()["user"]["full_name"] is None
 
 
 @pytest.mark.parametrize(
@@ -269,7 +301,7 @@ async def test_logout_revokes_session_and_invalidates_tokens(
     assert refresh_session.revoked_at is not None
 
     me_response = await client.get(
-        "/api/v1/me",
+        "/api/v1/auth/me",
         headers={"Authorization": f"Bearer {access_token}"},
     )
 
@@ -282,6 +314,72 @@ async def test_logout_revokes_session_and_invalidates_tokens(
 
     assert refresh_response.status_code == 401
     assert refresh_response.json()["detail"] == "Refresh session has been revoked"
+
+
+async def test_refresh_and_logout_concurrently_revoke_all_tokens(
+    engine: AsyncEngine,
+) -> None:
+    async with AsyncSession(engine, expire_on_commit=False) as setup_session:
+        user = await create_user(
+            setup_session,
+            email="concurrent@example.com",
+            username="concurrent",
+        )
+        tokens = await create_auth_session(setup_session, user)
+
+    session_id = decode_access_token(tokens.access_token).session_id
+
+    try:
+
+        async def refresh() -> AuthTokenPair | UnauthorizedError:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                try:
+                    return await refresh_auth_session(
+                        session,
+                        tokens.refresh_token,
+                    )
+                except UnauthorizedError as exc:
+                    return exc
+
+        async def logout() -> None:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                await revoke_auth_session(
+                    session,
+                    user.id,
+                    session_id,
+                )
+
+        refresh_result, _ = await asyncio.gather(
+            refresh(),
+            logout(),
+        )
+
+        assert isinstance(refresh_result, (AuthTokenPair, UnauthorizedError))
+
+        async with AsyncSession(engine) as verification_session:
+            result = await verification_session.execute(
+                select(RefreshSession).where(
+                    RefreshSession.user_id == user.id,
+                    RefreshSession.session_id == session_id,
+                )
+            )
+
+            refresh_sessions = list(result.scalars().all())
+
+        assert len(refresh_sessions) in {1, 2}
+
+        for refresh_session in refresh_sessions:
+            assert refresh_session.revoked_at is not None
+
+    finally:
+        async with AsyncSession(engine) as cleanup_session:
+            await cleanup_session.execute(
+                delete(RefreshSession).where(
+                    RefreshSession.user_id == user.id,
+                )
+            )
+            await cleanup_session.execute(delete(User).where(User.id == user.id))
+            await cleanup_session.commit()
 
 
 async def test_login_rate_limit(
@@ -386,9 +484,7 @@ async def test_expired_refresh_token_is_rejected(
     db_session: AsyncSession,
 ) -> None:
     user = await create_user(db_session)
-
     refresh_token = create_refresh_token()
-
     refresh_session = RefreshSession(
         session_id=uuid.uuid4(),
         user_id=user.id,
