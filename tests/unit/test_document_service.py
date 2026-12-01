@@ -16,7 +16,7 @@ from app.core.errors import (
     WorkspaceNotFoundError,
 )
 from app.models.document import Document, DocumentStatus
-from app.services.ai import AIService
+from app.services.ai import AIService, DocumentParsingError
 from app.services.storage import LocalStorage, StorageBackend
 
 
@@ -68,86 +68,86 @@ async def test_create_document_success(
         AsyncMock(return_value=workspace),
     )
 
-    ai_service = MagicMock()
-    ai_service.ingest_document = AsyncMock()
-
     document = await document_service.create_document(
         session=cast(AsyncSession, session),
         workspace_id=workspace.id,
         user_id=uuid.uuid4(),
-        ai_service=cast(AIService, ai_service),
         storage=storage,
         file=file,
     )
 
-    assert document.status == DocumentStatus.PROCESSED
+    assert document.status == DocumentStatus.PENDING
     assert document.file_path.startswith("documents/")
     assert document.file_path.endswith(".txt")
-
-    stored_path = storage.get_path(document.file_path)
-
-    assert stored_path.is_file()
-    assert stored_path.read_bytes() == b"Test document"
-
-    session.add.assert_called_once_with(document)
-    assert session.commit.await_count == 2
-    assert session.refresh.await_count == 2
-
-    ai_service.ingest_document.assert_awaited_once()
-
-    ai_call = ai_service.ingest_document.await_args.kwargs
-    assert ai_call["file_path"] == stored_path
-    assert ai_call["filename"] == "report.txt"
-
-    assert file.file.closed
-
-
-async def test_create_document_ingestion_error(
-    monkeypatch: pytest.MonkeyPatch,
-    workspace: MagicMock,
-    session: MagicMock,
-    storage: StorageBackend,
-) -> None:
-    file = make_file()
-
-    monkeypatch.setattr(
-        document_service,
-        "get_workspace",
-        AsyncMock(return_value=workspace),
-    )
-
-    ai_service = MagicMock()
-    ai_service.ingest_document = AsyncMock(side_effect=RuntimeError("Ingestion failed"))
-
-    with pytest.raises(RuntimeError, match="Ingestion failed"):
-        await document_service.create_document(
-            session=cast(AsyncSession, session),
-            workspace_id=workspace.id,
-            user_id=uuid.uuid4(),
-            ai_service=cast(AIService, ai_service),
-            storage=storage,
-            file=file,
-        )
-
-    document = session.add.call_args.args[0]
-
-    assert isinstance(document, Document)
-    assert document.status == DocumentStatus.FAILED
-    assert document.file_path.startswith("documents/")
-
-    stored_path = storage.get_path(document.file_path)
 
     assert await storage.exists(document.file_path)
     assert await storage.read(document.file_path) == b"Test document"
 
-    assert session.commit.await_count == 2
-    assert session.refresh.await_count == 2
-    session.rollback.assert_not_awaited()
-
-    ai_service.ingest_document.assert_awaited_once()
-    assert ai_service.ingest_document.await_args.kwargs["file_path"] == stored_path
+    session.add.assert_called_once_with(document)
+    session.flush.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    session.refresh.assert_awaited_once_with(document)
 
     assert file.file.closed
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (DocumentParsingError("PDF is password-protected"), "PDF is password-protected"),
+        (RuntimeError("Internal details"), "Document processing failed"),
+        (None, None),
+    ],
+)
+async def test_process_document(
+    monkeypatch: pytest.MonkeyPatch,
+    session: MagicMock,
+    storage: StorageBackend,
+    error: Exception | None,
+    reason: str | None,
+) -> None:
+    document = Document(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        filename="report.pdf",
+        file_path="documents/report.pdf",
+        status=DocumentStatus.PENDING,
+    )
+
+    session.get = AsyncMock(return_value=document)
+
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = session
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    ai_service = MagicMock()
+    ai_service.ingest_document = AsyncMock(side_effect=error)
+
+    await document_service.process_document(
+        document.id,
+        cast(AIService, ai_service),
+        storage,
+    )
+
+    session.get.assert_awaited_once_with(Document, document.id)
+
+    ai_service.ingest_document.assert_awaited_once_with(
+        document_id=document.id,
+        workspace_id=document.workspace_id,
+        file_path=storage.get_path(document.file_path),
+        filename=document.filename,
+    )
+
+    assert document.status == (DocumentStatus.FAILED if error else DocumentStatus.PROCESSED)
+    assert document.failure_reason == reason
+
+    session.commit.assert_awaited_once()
+    session_context.__aexit__.assert_awaited_once()
 
 
 async def test_create_document_unsupported_file_type(
@@ -172,7 +172,6 @@ async def test_create_document_unsupported_file_type(
             session=cast(AsyncSession, session),
             workspace_id=workspace.id,
             user_id=uuid.uuid4(),
-            ai_service=cast(AIService, MagicMock()),
             storage=storage,
             file=file,
         )
@@ -204,7 +203,6 @@ async def test_create_document_commit_error_deletes_file(
             session=cast(AsyncSession, session),
             workspace_id=workspace.id,
             user_id=uuid.uuid4(),
-            ai_service=cast(AIService, MagicMock()),
             storage=storage,
             file=file,
         )
@@ -248,7 +246,6 @@ async def test_create_document_file_too_large(
             session=cast(AsyncSession, session),
             workspace_id=workspace.id,
             user_id=uuid.uuid4(),
-            ai_service=cast(AIService, MagicMock()),
             storage=storage,
             file=file,
         )
@@ -263,52 +260,47 @@ async def test_create_document_file_too_large(
     assert file.file.closed
 
 
-async def test_create_document_failed_status_commit_error(
+async def test_ingest_document_failed_status_commit_error(
     monkeypatch: pytest.MonkeyPatch,
-    workspace: MagicMock,
     session: MagicMock,
     storage: StorageBackend,
 ) -> None:
-    file = make_file()
-
-    monkeypatch.setattr(
-        document_service,
-        "get_workspace",
-        AsyncMock(return_value=workspace),
+    document = Document(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        filename="report.txt",
+        file_path="documents/report.txt",
+        status=DocumentStatus.PENDING,
     )
 
     ai_service = MagicMock()
     ai_service.ingest_document = AsyncMock(side_effect=RuntimeError("Ingestion failed"))
 
-    session.commit.side_effect = [
-        None,
-        RuntimeError("Status update failed"),
-    ]
+    session.commit.side_effect = RuntimeError("Status update failed")
+    session.get = AsyncMock(return_value=document)
 
-    with pytest.raises(RuntimeError, match="Ingestion failed"):
-        await document_service.create_document(
-            session=cast(AsyncSession, session),
-            workspace_id=workspace.id,
-            user_id=uuid.uuid4(),
-            ai_service=cast(AIService, ai_service),
-            storage=storage,
-            file=file,
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = session
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    with pytest.raises(RuntimeError, match="Status update failed"):
+        await document_service.process_document(
+            document.id,
+            cast(AIService, ai_service),
+            storage,
         )
 
-    document = session.add.call_args.args[0]
-
     assert document.status == DocumentStatus.FAILED
-    assert document.file_path.startswith("documents/")
-
-    assert session.flush.await_count == 1
-    assert session.commit.await_count == 2
-    session.rollback.assert_awaited_once()
-
-    assert await storage.exists(document.file_path)
-    assert await storage.read(document.file_path) == b"Test document"
+    assert document.failure_reason == "Document processing failed"
 
     ai_service.ingest_document.assert_awaited_once()
-    assert file.file.closed
+    session.commit.assert_awaited_once()
+    session.rollback.assert_awaited_once()
 
 
 async def test_get_workspace_success(
@@ -579,7 +571,6 @@ async def test_create_document_database_error_cleans_up_file(
             session=cast(AsyncSession, session),
             workspace_id=workspace.id,
             user_id=uuid.uuid4(),
-            ai_service=cast(AIService, ai_service),
             storage=storage,
             file=file,
         )
@@ -631,7 +622,6 @@ async def test_create_document_storage_error_cleans_up_file(
             session=cast(AsyncSession, session),
             workspace_id=workspace.id,
             user_id=uuid.uuid4(),
-            ai_service=cast(AIService, ai_service),
             storage=storage,
             file=file,
         )
