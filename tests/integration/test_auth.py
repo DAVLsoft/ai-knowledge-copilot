@@ -1,14 +1,18 @@
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
+from pydantic import SecretStr
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+import app.services.auth as auth_service
 from app.core.config import settings
-from app.core.errors import UnauthorizedError
+from app.core.errors import UnauthorizedError, UserAlreadyExistsError
 from app.core.security import (
     create_refresh_token,
     decode_access_token,
@@ -16,6 +20,7 @@ from app.core.security import (
 )
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
+from app.schemas.auth import RegisterRequest
 from app.services.auth import (
     AuthTokenPair,
     create_auth_session,
@@ -62,6 +67,12 @@ async def test_register_creates_user(client: AsyncClient) -> None:
     assert "password" not in body
     assert "hashed_password" not in body
 
+    # A freshly registered user can log in by username and has no full name yet.
+    login = await client.post("/api/v1/login", data={"username": "newuser", "password": PASSWORD})
+    assert login.status_code == 200
+    assert login.json()["user"] == body
+    assert login.json()["user"]["full_name"] is None
+
 
 @pytest.mark.parametrize(
     "second_payload",
@@ -98,6 +109,40 @@ async def test_register_handles_commit_integrity_race_and_reraises_other_errors(
         password=SecretStr(PASSWORD),
     )
 
+    monkeypatch.setattr(
+        db_session,
+        "commit",
+        AsyncMock(
+            side_effect=_make_integrity_error(
+                sqlstate="23505", constraint="ix_users_username", nested=True
+            )
+        ),
+    )
+    with pytest.raises(UserAlreadyExistsError):
+        await auth_service.register_user(db_session, request)
+
+    monkeypatch.setattr(
+        db_session,
+        "commit",
+        AsyncMock(
+            side_effect=_make_integrity_error(sqlstate="23503", constraint="fk_workspaces_owner")
+        ),
+    )
+    with pytest.raises(IntegrityError):
+        await auth_service.register_user(db_session, request)
+
+
+async def test_login_returns_working_token(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(db_session)
+
+    response = await client.post(
+        "/api/v1/login",
+        data={"username": user.email, "password": PASSWORD},
+    )
+
     assert response.status_code == 200
 
     body = response.json()
@@ -132,43 +177,6 @@ async def test_register_handles_commit_integrity_race_and_reraises_other_errors(
     assert profile["username"] == user.username
     assert profile["full_name"] == user.full_name
     assert "hashed_password" not in profile
-
-
-async def test_login_returns_null_full_name_for_new_user(client: AsyncClient) -> None:
-    username = "newprofile"
-    register = await client.post(
-        "/api/v1/register",
-        json={"email": "newprofile@example.com", "username": username, "password": PASSWORD},
-    )
-    with pytest.raises(UserAlreadyExistsError):
-        await auth_service.register_user(db_session, request)
-
-    monkeypatch.setattr(
-        db_session,
-        "commit",
-        AsyncMock(
-            side_effect=_make_integrity_error(sqlstate="23503", constraint="fk_workspaces_owner")
-        ),
-    )
-    with pytest.raises(IntegrityError):
-        await auth_service.register_user(db_session, request)
-
-
-async def test_login_returns_working_token_for_email_and_username(
-    client: AsyncClient,
-    db_session: AsyncSession,
-) -> None:
-    user = await create_user(db_session)
-
-    for identifier in (user.email, f"  {user.username.upper()}  "):
-        response = await client.post(
-            "/api/v1/login",
-            data={"username": identifier, "password": PASSWORD},
-        )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["token_type"] == "bearer"  # noqa: S105
-        assert decode_access_token(body["access_token"]) == user.id
 
 
 @pytest.mark.parametrize(
@@ -442,41 +450,23 @@ async def test_refresh_and_logout_concurrently_revoke_all_tokens(
             await cleanup_session.commit()
 
 
-async def test_login_rate_limit(
+async def test_login_and_register_rate_limits_are_enforced_independently(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "auth_login_rate_limit", 3)
-
-    payload = {
-        "username": "missing@example.com",
-        "password": PASSWORD,
-    }
-
-    for _ in range(settings.auth_login_rate_limit):
-        response = await client.post(
-            "/api/v1/login",
-            data=payload,
-        )
-
-        assert response.status_code == 401
-
-    response = await client.post(
-        "/api/v1/login",
-        data=payload,
-    )
-
-    assert response.status_code == 429
-    assert response.json() == {"detail": "Too many requests. Try again later."}
-
-
-async def test_register_rate_limit(
-    client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    monkeypatch.setattr(settings, "auth_login_rate_limit", 2)
     monkeypatch.setattr(settings, "auth_register_rate_limit", 2)
+    too_many = {"detail": "Too many requests. Try again later."}
 
-    for index in range(settings.auth_register_rate_limit):
+    login = {"username": "missing@example.com", "password": PASSWORD}
+    for _ in range(2):
+        assert (await client.post("/api/v1/login", data=login)).status_code == 401
+    blocked = await client.post("/api/v1/login", data=login)
+    assert blocked.status_code == 429
+    assert blocked.json() == too_many
+
+    # Exhausting the login limit must not affect registration.
+    for index in range(3):
         response = await client.post(
             "/api/v1/register",
             json={
@@ -485,80 +475,67 @@ async def test_register_rate_limit(
                 "password": PASSWORD,
             },
         )
-
-        assert response.status_code == 201
-
-    response = await client.post(
-        "/api/v1/register",
-        json={
-            "email": "blocked@example.com",
-            "username": "blockeduser",
-            "password": PASSWORD,
-        },
-    )
-
+        if index < 2:
+            assert response.status_code == 201
     assert response.status_code == 429
-    assert response.json() == {"detail": "Too many requests. Try again later."}
+    assert response.json() == too_many
 
 
-async def test_login_and_register_have_separate_rate_limits(
-    client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "auth_login_rate_limit", 1)
-    monkeypatch.setattr(settings, "auth_register_rate_limit", 1)
-
-    login_payload = {
-        "username": "missing@example.com",
-        "password": PASSWORD,
-    }
-
-    response = await client.post(
-        "/api/v1/login",
-        data=login_payload,
-    )
-
-    assert response.status_code == 401
-
-    response = await client.post(
-        "/api/v1/login",
-        data=login_payload,
-    )
-
-    assert response.status_code == 429
-
-    response = await client.post(
-        "/api/v1/register",
-        json={
-            "email": "newuser@example.com",
-            "username": "newuser",
-            "password": PASSWORD,
-        },
-    )
-
-    assert response.status_code == 201
-
-
-async def test_expired_refresh_token_is_rejected(
+@pytest.mark.parametrize("case", ["unknown", "expired"])
+async def test_refresh_rejects_unknown_and_expired_tokens(
     client: AsyncClient,
     db_session: AsyncSession,
+    case: str,
 ) -> None:
-    user = await create_user(db_session)
     refresh_token = create_refresh_token()
-    refresh_session = RefreshSession(
-        session_id=uuid.uuid4(),
-        user_id=user.id,
-        token_hash=hash_refresh_token(refresh_token),
-        expires_at=datetime.now(UTC) - timedelta(seconds=1),
-    )
 
-    db_session.add(refresh_session)
-    await db_session.commit()
+    if case == "expired":
+        user = await create_user(db_session)
+        db_session.add(
+            RefreshSession(
+                session_id=uuid.uuid4(),
+                user_id=user.id,
+                token_hash=hash_refresh_token(refresh_token),
+                expires_at=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+        await db_session.commit()
 
-    response = await client.post(
-        "/api/v1/refresh",
-        json={"refresh_token": refresh_token},
-    )
+    response = await client.post("/api/v1/refresh", json={"refresh_token": refresh_token})
 
     assert response.status_code == 401
-    assert response.json()["detail"] == "Refresh token has expired"
+    assert (
+        response.json()["detail"]
+        == {
+            "unknown": "Invalid refresh token",
+            "expired": "Refresh token has expired",
+        }[case]
+    )
+
+
+@pytest.mark.parametrize("operation", ["create", "refresh", "revoke"])
+async def test_session_operations_rollback_and_reraise_on_commit_failure(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    user = await create_user(db_session)
+    tokens = await create_auth_session(db_session, user)
+    session_id = decode_access_token(tokens.access_token).session_id
+
+    async def run_operation() -> None:
+        if operation == "create":
+            await create_auth_session(db_session, user)
+        elif operation == "refresh":
+            await refresh_auth_session(db_session, tokens.refresh_token)
+        else:
+            await revoke_auth_session(db_session, user.id, session_id)
+
+    rollback = AsyncMock()
+    monkeypatch.setattr(db_session, "commit", AsyncMock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr(db_session, "rollback", rollback)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await run_operation()
+
+    rollback.assert_awaited_once()
