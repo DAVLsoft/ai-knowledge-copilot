@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     backend_cors_origins: list[str] = []
 
-    upload_dir: Path = Path("uploads")
+    uploads_dir: Path = Path("uploads")
 
     jwt_secret_key: SecretStr
     jwt_access_token_expire_minutes: int = Field(default=30, gt=0)
@@ -33,8 +33,6 @@ class Settings(BaseSettings):
     postgres_user: str
     postgres_password: SecretStr
     postgres_db: str
-
-    uploads_dir: Path = Path("uploads")
 
     embedding_provider: Literal["deterministic", "gemini"] = "deterministic"
     gemini_api_key: SecretStr | None = None

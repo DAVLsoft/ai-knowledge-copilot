@@ -27,7 +27,7 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
 
 def get_storage() -> StorageBackend:
-    return LocalStorage(settings.upload_dir)
+    return LocalStorage(settings.uploads_dir)
 
 
 @lru_cache

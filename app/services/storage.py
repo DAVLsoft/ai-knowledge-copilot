@@ -16,17 +16,19 @@ class StorageBackend(Protocol):
 
     async def exists(self, key: str) -> bool: ...
 
-    def get_path(self, key: str) -> Path: ...
-
 
 class LocalStorage:
     def __init__(self, root: Path) -> None:
         self._root = root.resolve()
 
     def _path(self, key: str) -> Path:
-        path = (self._root / key).resolve()
+        key_path = Path(key)
+
+        path = key_path.resolve() if key_path.is_absolute() else (self._root / key_path).resolve()
+
         if path == self._root or not path.is_relative_to(self._root):
             raise ValueError("Storage key escapes the storage root")
+
         return path
 
     def get_path(self, key: str) -> Path:

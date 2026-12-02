@@ -113,7 +113,7 @@ async def test_process_document(
         file_path="documents/report.pdf",
         status=DocumentStatus.PENDING,
     )
-
+    await storage.save(document.file_path, b"Test PDF content")
     session.get = AsyncMock(return_value=document)
 
     session_context = MagicMock()
@@ -136,12 +136,15 @@ async def test_process_document(
 
     session.get.assert_awaited_once_with(Document, document.id)
 
-    ai_service.ingest_document.assert_awaited_once_with(
-        document_id=document.id,
-        workspace_id=document.workspace_id,
-        file_path=storage.get_path(document.file_path),
-        filename=document.filename,
-    )
+    ai_service.ingest_document.assert_awaited_once()
+
+    call_kwargs = ai_service.ingest_document.await_args.kwargs
+
+    assert call_kwargs["document_id"] == document.id
+    assert call_kwargs["workspace_id"] == document.workspace_id
+    assert call_kwargs["filename"] == document.filename
+    assert call_kwargs["file_path"].name == "document.pdf"
+    assert call_kwargs["file_path"].exists() is False
 
     assert document.status == (DocumentStatus.FAILED if error else DocumentStatus.PROCESSED)
     assert document.failure_reason == reason
@@ -272,7 +275,7 @@ async def test_ingest_document_failed_status_commit_error(
         file_path="documents/report.txt",
         status=DocumentStatus.PENDING,
     )
-
+    await storage.save(document.file_path, b"Test document content")
     ai_service = MagicMock()
     ai_service.ingest_document = AsyncMock(side_effect=RuntimeError("Ingestion failed"))
 
