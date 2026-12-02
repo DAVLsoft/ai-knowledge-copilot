@@ -29,6 +29,28 @@ async def test_local_storage_supports_legacy_absolute_paths(
     assert not await storage.exists(legacy_key)
 
 
+async def test_local_storage_supports_legacy_relative_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    legacy_file = Path("uploads") / "documents" / "legacy.txt"
+    legacy_file.parent.mkdir(parents=True)
+    legacy_file.write_bytes(b"legacy content")
+
+    storage = LocalStorage(Path("uploads"))
+    legacy_key = "uploads/documents/legacy.txt"
+
+    assert storage.get_path(legacy_key) == legacy_file.resolve()
+    assert await storage.exists(legacy_key)
+    assert await storage.read(legacy_key) == b"legacy content"
+
+    await storage.save(legacy_key, b"updated content")
+    assert await storage.read(legacy_key) == b"updated content"
+
+    await storage.delete(legacy_key)
+    assert not await storage.exists(legacy_key)
+
+
 async def test_local_storage_rejects_absolute_path_outside_root(
     tmp_path: Path,
 ) -> None:
