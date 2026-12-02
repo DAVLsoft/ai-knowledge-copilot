@@ -17,6 +17,7 @@ from app.core.errors import (
     ForbiddenError,
     GatewayTimeoutError,
     NotFoundError,
+    RateLimitExceededError,
     ServiceUnavailableError,
     UnauthorizedError,
     UnprocessableEntityError,
@@ -35,6 +36,7 @@ DOMAIN_STATUSES: dict[type[AppError], HTTPStatus] = {
     ServiceUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
     GatewayTimeoutError: HTTPStatus.GATEWAY_TIMEOUT,
     FileTooLargeError: HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+    RateLimitExceededError: HTTPStatus.TOO_MANY_REQUESTS,
 }
 
 

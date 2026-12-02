@@ -16,10 +16,15 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     backend_cors_origins: list[str] = []
 
-    upload_dir: Path = Path("uploads")
+    uploads_dir: Path = Path("uploads")
 
     jwt_secret_key: SecretStr
     jwt_access_token_expire_minutes: int = Field(default=30, gt=0)
+    jwt_refresh_token_expire_days: int = Field(default=7, gt=0)
+
+    auth_rate_limit_window_seconds: int = Field(default=60, gt=0)
+    auth_login_rate_limit: int = Field(default=5, gt=0)
+    auth_register_rate_limit: int = Field(default=3, gt=0)
 
     @field_validator("jwt_secret_key")
     @classmethod
@@ -33,6 +38,15 @@ class Settings(BaseSettings):
     postgres_user: str
     postgres_password: SecretStr
     postgres_db: str
+
+    embedding_provider: Literal["deterministic", "gemini"] = "deterministic"
+    gemini_api_key: SecretStr | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    gemini_embedding_model: str = "gemini-embedding-001"
+    embedding_batch_size: int = Field(default=64, ge=1, le=100)
+    embedding_max_retries: int = Field(default=3, ge=0, le=10)
+    embedding_retry_base_delay: float = Field(default=0.5, ge=0.0)
+    embedding_timeout_seconds: float = Field(default=30.0, gt=0.0)
 
     @property
     def database_url(self) -> URL:

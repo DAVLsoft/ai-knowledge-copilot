@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import tempfile
 import uuid
 from contextlib import suppress
 from pathlib import Path
@@ -134,12 +136,21 @@ async def _ingest_document(
     document_id = document.id
 
     try:
-        await ai_service.ingest_document(
-            document_id=document_id,
-            workspace_id=document.workspace_id,
-            file_path=storage.get_path(document.file_path),
-            filename=document.filename,
-        )
+        file_content = await storage.read(document.file_path)
+
+        with tempfile.TemporaryDirectory(prefix="ai-knowledge-copilot-") as temp_dir:
+            suffix = Path(document.filename).suffix.lower()
+            temp_path = Path(temp_dir) / f"document{suffix}"
+
+            await asyncio.to_thread(temp_path.write_bytes, file_content)
+
+            await ai_service.ingest_document(
+                document_id=document_id,
+                workspace_id=document.workspace_id,
+                file_path=temp_path,
+                filename=document.filename,
+            )
+
     except Exception as exc:
         logger.exception("Document ingestion failed for %s", document_id)
 

@@ -7,11 +7,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import create_access_token
 from app.main import app
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
 from app.models.workspace import Workspace
 from app.services.ai import ChatMessage, ChatRole, StubAIService
+from app.services.auth import create_auth_session
 from tests.integration.factories import create_user
 
 
@@ -19,10 +19,13 @@ async def test_chat_persists_turns_and_sources_across_requests(
     client: AsyncClient, db_session: AsyncSession, fake_ai: StubAIService, tmp_path: Path
 ) -> None:
     owner = await create_user(db_session)
+    tokens = await create_auth_session(db_session, owner)
+
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.commit()
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
     chat_path = f"/api/v1/workspaces/{workspace.id}/chat"
     source = tmp_path / "guide.txt"
     source.write_text("The guide is on the intranet.", encoding="utf-8")
@@ -62,12 +65,18 @@ async def test_clear_history_preserves_workspace_and_other_histories(
 ) -> None:
     owner = await create_user(db_session)
     other = await create_user(db_session, email="other@example.com", username="other")
+
+    owner_tokens = await create_auth_session(db_session, owner)
+    other_tokens = await create_auth_session(db_session, other)
+
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     other_workspace = Workspace(name="Private", owner_id=other.id)
+
     db_session.add_all([workspace, other_workspace])
     await db_session.commit()
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
-    other_headers = {"Authorization": f"Bearer {create_access_token(other.id)}"}
+
+    headers = {"Authorization": f"Bearer {owner_tokens.access_token}"}
+    other_headers = {"Authorization": f"Bearer {other_tokens.access_token}"}
     chat_path = f"/api/v1/workspaces/{workspace.id}/chat"
     other_path = f"/api/v1/workspaces/{other_workspace.id}/chat"
 
@@ -110,6 +119,8 @@ async def test_chat_passes_latest_messages_in_chronological_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = await create_user(db_session)
+
+    tokens = await create_auth_session(db_session, owner)
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.flush()
@@ -129,7 +140,7 @@ async def test_chat_passes_latest_messages_in_chronological_order(
 
     response = await client.post(
         f"/api/v1/workspaces/{workspace.id}/chat",
-        headers={"Authorization": f"Bearer {create_access_token(owner.id)}"},
+        headers={"Authorization": f"Bearer {tokens.access_token}"},
         json={"question": "Latest?"},
     )
     assert response.status_code == 200
@@ -154,10 +165,11 @@ async def test_chat_history_rolls_back_when_commit_fails(
     method: str,
 ) -> None:
     owner = await create_user(db_session)
+    tokens = await create_auth_session(db_session, owner)
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.commit()
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
     chat_path = f"/api/v1/workspaces/{workspace.id}/chat"
     history_path = f"{chat_path}/history"
     created = await client.post(chat_path, headers=headers, json={"question": "First question"})

@@ -5,7 +5,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import create_access_token
+from app.services.auth import create_auth_session
 from tests.integration.factories import create_user
 
 
@@ -49,7 +49,8 @@ async def test_get_unknown_user_returns_404(client: AsyncClient) -> None:
 async def test_get_me_returns_current_user(client: AsyncClient, db_session: AsyncSession) -> None:
     other_user = await create_user(db_session)
     user = await create_user(db_session, email="current@example.com", username="current")
-    token = create_access_token(user.id)
+    tokens = await create_auth_session(db_session, user)
+    token = tokens.access_token
 
     response = await client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {token}"})
 

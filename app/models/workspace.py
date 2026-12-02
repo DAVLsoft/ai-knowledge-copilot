@@ -8,6 +8,7 @@ from app.db.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.document import Document
+    from app.models.document_chunk import DocumentChunk
     from app.models.user import User
 
 
@@ -34,6 +35,11 @@ class Workspace(TimestampMixin, Base):
         back_populates="workspaces",
     )
     documents: Mapped[list["Document"]] = relationship(
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    document_chunks: Mapped[list["DocumentChunk"]] = relationship(
         back_populates="workspace",
         cascade="all, delete-orphan",
         passive_deletes=True,

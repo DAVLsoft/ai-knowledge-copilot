@@ -6,11 +6,12 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import create_access_token
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
 from app.models.document import Document, DocumentStatus
 from app.models.workspace import Workspace
 from app.services.ai import LLMTimeoutError, StubAIService
+from app.services.auth import create_auth_session
+from tests.fakes.storage import FakeStorage
 from tests.integration.factories import (
     create_user,
     create_workspace,
@@ -22,8 +23,12 @@ async def test_create_workspace_and_list_only_own_workspaces(
 ) -> None:
     owner = await create_user(db_session)
     other = await create_user(db_session, email="other@example.com", username="other")
-    owner_headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
-    other_headers = {"Authorization": f"Bearer {create_access_token(other.id)}"}
+
+    owner_tokens = await create_auth_session(db_session, owner)
+    other_tokens = await create_auth_session(db_session, other)
+
+    owner_headers = {"Authorization": f"Bearer {owner_tokens.access_token}"}
+    other_headers = {"Authorization": f"Bearer {other_tokens.access_token}"}
 
     response = await client.post(
         "/api/v1/workspaces", headers=owner_headers, json={"name": "  Engineering  "}
@@ -49,7 +54,8 @@ async def test_update_workspace(
     owner = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=owner.id)
 
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
 
     response = await client.patch(
         f"/api/v1/workspaces/{workspace.id}",
@@ -78,7 +84,8 @@ async def test_update_workspace_from_another_user_returns_404(
 
     workspace = await create_workspace(db_session, owner_id=owner.id)
 
-    headers = {"Authorization": f"Bearer {create_access_token(other.id)}"}
+    tokens = await create_auth_session(db_session, other)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
 
     response = await client.patch(
         f"/api/v1/workspaces/{workspace.id}",
@@ -96,7 +103,7 @@ async def test_update_workspace_from_another_user_returns_404(
 async def test_delete_workspace_cleans_up_related_data(
     client: AsyncClient,
     db_session: AsyncSession,
-    fake_storage,
+    fake_storage: FakeStorage,
 ) -> None:
     owner = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=owner.id)
@@ -125,7 +132,8 @@ async def test_delete_workspace_cleans_up_related_data(
     message_id = message.id
     workspace_id = workspace.id
 
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
 
     response = await client.delete(
         f"/api/v1/workspaces/{workspace_id}",
@@ -161,7 +169,8 @@ async def test_delete_workspace_from_another_user_returns_404(
 
     workspace = await create_workspace(db_session, owner_id=owner.id)
 
-    headers = {"Authorization": f"Bearer {create_access_token(other.id)}"}
+    tokens = await create_auth_session(db_session, other)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
 
     response = await client.delete(
         f"/api/v1/workspaces/{workspace.id}",
@@ -186,9 +195,11 @@ async def test_create_workspace_rejects_invalid_body(
     client: AsyncClient, db_session: AsyncSession, payload: dict[str, str]
 ) -> None:
     owner = await create_user(db_session)
+    tokens = await create_auth_session(db_session, owner)
+
     response = await client.post(
         "/api/v1/workspaces",
-        headers={"Authorization": f"Bearer {create_access_token(owner.id)}"},
+        headers={"Authorization": f"Bearer {tokens.access_token}"},
         json=payload,
     )
     assert response.status_code == 422
@@ -200,12 +211,17 @@ async def test_chat_switches_between_owned_workspaces_and_rejects_foreign_worksp
 ) -> None:
     owner = await create_user(db_session)
     other = await create_user(db_session, email="other@example.com", username="other")
+
+    tokens = await create_auth_session(db_session, owner)
+
     first = Workspace(name="Engineering", owner_id=owner.id)
     second = Workspace(name="HR", owner_id=owner.id)
     foreign = Workspace(name="Private", owner_id=other.id)
     db_session.add_all([first, second, foreign])
     await db_session.commit()
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
     source_id = uuid4()
     source = tmp_path / "guide.txt"
     source_text = "The guide is on the intranet."
@@ -251,10 +267,14 @@ async def test_chat_rejects_unauthenticated_and_invalid_requests(
     client: AsyncClient, db_session: AsyncSession, fake_ai: StubAIService
 ) -> None:
     owner = await create_user(db_session)
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    tokens = await create_auth_session(db_session, owner)
+
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
     path = f"/api/v1/workspaces/{uuid4()}/chat"
+
     unauthenticated = await client.post(path, json={"question": "Guide?"})
     assert unauthenticated.status_code == 401
+
     invalid = await client.post(path, headers=headers, json={"question": "   "})
     assert invalid.status_code == 422
     assert fake_ai.queries == []
@@ -264,14 +284,17 @@ async def test_owned_workspace_chat_returns_504_when_ai_times_out(
     client: AsyncClient, db_session: AsyncSession, fake_ai: StubAIService
 ) -> None:
     owner = await create_user(db_session)
+    tokens = await create_auth_session(db_session, owner)
+
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.commit()
+
     fake_ai.failure = LLMTimeoutError()
 
     response = await client.post(
         f"/api/v1/workspaces/{workspace.id}/chat",
-        headers={"Authorization": f"Bearer {create_access_token(owner.id)}"},
+        headers={"Authorization": f"Bearer {tokens.access_token}"},
         json={"question": "Guide?"},
     )
     assert response.status_code == 504
@@ -294,7 +317,8 @@ async def test_list_workspaces_search_pagination_and_sorting(
     db_session.add_all(workspaces)
     await db_session.commit()
 
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
 
     response = await client.get(
         "/api/v1/workspaces",
@@ -383,7 +407,8 @@ async def test_list_workspaces_search_respects_ownership(
     )
     await db_session.commit()
 
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
 
     response = await client.get(
         "/api/v1/workspaces",
@@ -411,11 +436,12 @@ async def test_list_workspaces_search_respects_ownership(
 async def test_list_workspaces_rejects_invalid_query_params(
     client: AsyncClient,
     db_session: AsyncSession,
-    params: dict[str, object],
+    params: dict[str, str],
 ) -> None:
     owner = await create_user(db_session)
 
-    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
 
     response = await client.get(
         "/api/v1/workspaces",

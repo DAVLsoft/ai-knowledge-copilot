@@ -9,7 +9,12 @@ from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import URL, text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from app.core.config import settings
 from app.db.session import get_session
@@ -110,3 +115,21 @@ async def client(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
             yield ac
     finally:
         app.dependency_overrides.pop(get_session, None)
+
+
+@pytest.fixture
+def worker_session(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> async_sessionmaker[AsyncSession]:
+    """Session factory for background work on the connection holding this test's transaction.
+
+    Also replaces `SessionLocal` used by the document background worker, so it never touches
+    the real database. Reuse the returned factory to build services that open their own sessions.
+    """
+    factory = async_sessionmaker(
+        db_session.bind,
+        expire_on_commit=False,
+        join_transaction_mode="create_savepoint",
+    )
+    monkeypatch.setattr("app.services.document.SessionLocal", factory)
+    return factory

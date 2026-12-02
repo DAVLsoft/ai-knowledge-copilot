@@ -96,8 +96,6 @@ async def test_upload_document(
     assert document.file_path.startswith("documents/")
     assert not Path(document.file_path).is_absolute()
 
-    file_path = storage.get_path(document.file_path)
-
     assert await storage.exists(document.file_path)
     assert await storage.read(document.file_path) == b"Test document"
 
@@ -112,12 +110,15 @@ async def test_upload_document(
     assert "updated_at" in body
     assert "file_path" not in body
 
-    ai_service_mock.ingest_document.assert_awaited_once_with(
-        document_id=uuid.UUID(body["id"]),
-        workspace_id=workspace.id,
-        file_path=file_path,
-        filename=document.filename,
-    )
+    ai_service_mock.ingest_document.assert_awaited_once()
+
+    call_kwargs = ai_service_mock.ingest_document.await_args.kwargs
+
+    assert call_kwargs["document_id"] == document.id
+    assert call_kwargs["workspace_id"] == workspace.id
+    assert call_kwargs["filename"] == document.filename
+    assert call_kwargs["file_path"].name == "document.txt"
+    assert not call_kwargs["file_path"].exists()
 
 
 @pytest.mark.usefixtures("worker_session")
@@ -167,25 +168,46 @@ async def test_upload_document_ingestion_error_and_retry(
     assert not Path(document.file_path).is_absolute()
     assert document.failure_reason == "Document processing failed"
 
-    file_path = storage.get_path(document.file_path)
-
     assert await storage.exists(document.file_path)
     assert await storage.read(document.file_path) == b"Test document"
 
-    ai_service_mock.ingest_document.assert_awaited_once_with(
-        document_id=document.id,
-        workspace_id=workspace.id,
-        file_path=file_path,
-        filename=document.filename,
-    )
+    ai_service_mock.ingest_document.assert_awaited_once()
+
+    call_kwargs = ai_service_mock.ingest_document.await_args.kwargs
+
+    assert call_kwargs["document_id"] == document.id
+    assert call_kwargs["workspace_id"] == workspace.id
+    assert call_kwargs["filename"] == document.filename
+    assert call_kwargs["file_path"].name == "document.txt"
+    assert not call_kwargs["file_path"].exists()
 
     listed = await client.get(documents_url, headers=headers)
     assert listed.status_code == 200
     assert listed.json()[0]["failure_reason"] == "Document processing failed"
 
-    ai_service_mock.ingest_document.side_effect = None
+    retry_temp_paths: list[Path] = []
+
+    async def verify_retry_ingestion(**kwargs: Any) -> None:
+        temp_path = kwargs["file_path"]
+
+        assert temp_path.is_file()
+        assert temp_path.read_bytes() == b"Test document"
+        assert kwargs["document_id"] == document.id
+        assert kwargs["workspace_id"] == workspace.id
+        assert kwargs["filename"] == document.filename
+
+        retry_temp_paths.append(temp_path)
+
+    ai_service_mock.ingest_document.side_effect = verify_retry_ingestion
     retry_url = f"/api/v1/documents/{document.id}/retry"
     retry = await client.post(retry_url, headers=headers)
+    assert ai_service_mock.ingest_document.await_count == 2
+
+    assert len(retry_temp_paths) == 1
+    assert retry_temp_paths[0] != call_kwargs["file_path"]
+    assert not retry_temp_paths[0].exists()
+
+    assert await storage.exists(document.file_path)
     assert retry.status_code == 202
     assert retry.json()["id"] == str(document.id)
     assert retry.json()["status"] == DocumentStatus.PENDING.value
