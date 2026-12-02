@@ -50,7 +50,7 @@ def session() -> MagicMock:
 
 
 @pytest.fixture
-def storage(tmp_path: Path) -> StorageBackend:
+def storage(tmp_path: Path) -> LocalStorage:
     return LocalStorage(tmp_path)
 
 
@@ -189,7 +189,7 @@ async def test_create_document_commit_error_deletes_file(
     monkeypatch: pytest.MonkeyPatch,
     workspace: MagicMock,
     session: MagicMock,
-    storage: StorageBackend,
+    storage: LocalStorage,
 ) -> None:
     file = make_file()
 
@@ -226,7 +226,7 @@ async def test_create_document_file_too_large(
     monkeypatch: pytest.MonkeyPatch,
     workspace: MagicMock,
     session: MagicMock,
-    storage: StorageBackend,
+    storage: LocalStorage,
 ) -> None:
     file = make_file()
 
