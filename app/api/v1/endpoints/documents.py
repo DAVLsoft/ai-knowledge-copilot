@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, File, UploadFile, status
 
-from app.api.deps import AIServiceDep, CurrentUser, SessionDep
+from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep
 from app.exception_handlers import documented_errors
 from app.models import Document
 from app.schemas.document import DocumentRead
@@ -34,6 +34,7 @@ async def upload_document(
     session: SessionDep,
     current_user: CurrentUser,
     ai_service: AIServiceDep,
+    storage: StorageDep,
     file: Annotated[UploadFile, File()],
 ) -> Document:
     document = await create_document(
@@ -41,8 +42,14 @@ async def upload_document(
         workspace_id=workspace_id,
         user_id=current_user.id,
         file=file,
+        storage=storage,
     )
-    background_tasks.add_task(process_document, document.id, ai_service)
+    background_tasks.add_task(
+        process_document,
+        document.id,
+        ai_service,
+        storage,
+    )
     return document
 
 
@@ -80,9 +87,15 @@ async def retry_document(
     session: SessionDep,
     current_user: CurrentUser,
     ai_service: AIServiceDep,
+    storage: StorageDep,
 ) -> Document:
     document = await retry_document_service(session, document_id, current_user.id)
-    background_tasks.add_task(process_document, document.id, ai_service)
+    background_tasks.add_task(
+        process_document,
+        document.id,
+        ai_service,
+        storage,
+    )
     return document
 
 
@@ -94,9 +107,11 @@ async def delete_document(
     document_id: uuid.UUID,
     session: SessionDep,
     current_user: CurrentUser,
+    storage: StorageDep,
 ) -> None:
     await delete_document_service(
         session=session,
         document_id=document_id,
         user_id=current_user.id,
+        storage=storage,
     )

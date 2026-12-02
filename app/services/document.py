@@ -1,5 +1,8 @@
+import asyncio
 import logging
+import tempfile
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 from fastapi import UploadFile
@@ -16,23 +19,32 @@ from app.core.errors import (
 from app.db.session import SessionLocal
 from app.models.document import Document, DocumentStatus
 from app.models.workspace import Workspace
-from app.services.ai import SUPPORTED_EXTENSIONS, AIService
-from app.services.ai.exceptions import DocumentParsingError
-from app.storage.local import (
-    FileTooLargeError as StorageFileTooLargeError,
-)
-from app.storage.local import (
-    delete_file,
-    save_file,
-)
+from app.services.ai import SUPPORTED_EXTENSIONS, AIService, DocumentParsingError
+from app.services.storage import StorageBackend
 
 logger = logging.getLogger(__name__)
+
+MAX_FILE_SIZE = 10 * 1024 * 1024
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    content = bytearray()
+
+    while chunk := await file.read(UPLOAD_CHUNK_SIZE):
+        if len(content) + len(chunk) > MAX_FILE_SIZE:
+            raise FileTooLargeError("File size exceeds the maximum allowed size of 10 MB")
+
+        content.extend(chunk)
+
+    return bytes(content)
 
 
 async def create_document(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
+    storage: StorageBackend,
     file: UploadFile,
 ) -> Document:
     try:
@@ -53,25 +65,45 @@ async def create_document(
                 f"Unsupported file format. Allowed formats: {allowed_formats}"
             )
 
+        content = await _read_upload(file)
+
+        storage_key = f"documents/{uuid.uuid4()}{file_extension}"
+
         try:
-            file_path = await save_file(file)
-        except StorageFileTooLargeError:
-            raise FileTooLargeError("File size exceeds the maximum allowed size of 10 MB") from None
+            await storage.save(storage_key, content)
+        except Exception:
+            try:
+                await storage.delete(storage_key)
+            except Exception:
+                logger.exception(
+                    "Failed to clean up file %s after storage error",
+                    storage_key,
+                )
+            raise
 
         document = Document(
             workspace_id=workspace.id,
             filename=file.filename or "unnamed",
-            file_path=str(file_path),
+            file_path=storage_key,
             status=DocumentStatus.PENDING,
         )
 
         try:
             session.add(document)
-            await session.commit()
+            await session.flush()
             await session.refresh(document)
+            await session.commit()
         except Exception:
             await session.rollback()
-            delete_file(file_path)
+
+            try:
+                await storage.delete(storage_key)
+            except Exception:
+                logger.exception(
+                    "Failed to clean up file %s after database error",
+                    storage_key,
+                )
+
             raise
 
         return document
@@ -80,33 +112,53 @@ async def create_document(
         await file.close()
 
 
-async def process_document(document_id: uuid.UUID, ai_service: AIService) -> None:
+async def process_document(
+    document_id: uuid.UUID,
+    ai_service: AIService,
+    storage: StorageBackend,
+) -> None:
     async with SessionLocal() as session:
         document = await session.get(Document, document_id)
+
         if document is None or document.status != DocumentStatus.PENDING:
             return
-        await _ingest_document(session, document, ai_service)
+
+        await _ingest_document(session, document, ai_service, storage)
 
 
 async def _ingest_document(
     session: AsyncSession,
     document: Document,
     ai_service: AIService,
+    storage: StorageBackend,
 ) -> None:
     document_id = document.id
+
     try:
-        await ai_service.ingest_document(
-            document_id=document_id,
-            workspace_id=document.workspace_id,
-            file_path=document.file_path,
-            filename=document.filename,
-        )
+        file_content = await storage.read(document.file_path)
+
+        with tempfile.TemporaryDirectory(prefix="ai-knowledge-copilot-") as temp_dir:
+            suffix = Path(document.filename).suffix.lower()
+            temp_path = Path(temp_dir) / f"document{suffix}"
+
+            await asyncio.to_thread(temp_path.write_bytes, file_content)
+
+            await ai_service.ingest_document(
+                document_id=document_id,
+                workspace_id=document.workspace_id,
+                file_path=temp_path,
+                filename=document.filename,
+            )
+
     except Exception as exc:
         logger.exception("Document ingestion failed for %s", document_id)
+
         document.status = DocumentStatus.FAILED
         document.failure_reason = "Document processing failed"
+
         if isinstance(exc, DocumentParsingError):
             document.failure_reason = str(exc)[:255]
+
     else:
         document.status = DocumentStatus.PROCESSED
         document.failure_reason = None
@@ -131,19 +183,24 @@ async def retry_document(
             .where(Document.id == document_id, Workspace.owner_id == user_id)
             .with_for_update(of=Document)
         )
+
         if document is None:
             raise DocumentNotFoundError("Document not found")
+
         if document.status != DocumentStatus.FAILED:
             raise ConflictError("Only failed documents can be retried")
 
         document.status = DocumentStatus.PENDING
         document.failure_reason = None
+
         await session.flush()
         await session.refresh(document)
         await session.commit()
+
     except Exception:
         await session.rollback()
         raise
+
     return document
 
 
@@ -187,6 +244,7 @@ async def delete_document(
     session: AsyncSession,
     document_id: uuid.UUID,
     user_id: uuid.UUID,
+    storage: StorageBackend,
 ) -> None:
     result = await session.execute(
         select(Document)
@@ -196,18 +254,35 @@ async def delete_document(
             Workspace.owner_id == user_id,
         )
     )
+
     document = result.scalar_one_or_none()
 
     if document is None:
         raise DocumentNotFoundError("Document not found")
 
-    file_path = Path(document.file_path)
+    storage_key = document.file_path
+    file_content: bytes | None = None
+
+    if await storage.exists(storage_key):
+        with suppress(FileNotFoundError):
+            file_content = await storage.read(storage_key)
 
     try:
+        await storage.delete(storage_key)
+
         await session.delete(document)
         await session.commit()
+
     except Exception:
         await session.rollback()
-        raise
 
-    delete_file(file_path)
+        if file_content is not None:
+            try:
+                await storage.save(storage_key, file_content)
+            except Exception:
+                logger.exception(
+                    "Failed to restore file %s after document deletion error",
+                    storage_key,
+                )
+
+        raise

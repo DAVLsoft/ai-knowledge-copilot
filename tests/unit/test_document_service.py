@@ -16,14 +16,16 @@ from app.core.errors import (
     WorkspaceNotFoundError,
 )
 from app.models.document import Document, DocumentStatus
-from app.services.ai import AIService
-from app.services.ai.exceptions import DocumentParsingError
-from app.storage.local import FileTooLargeError as StorageFileTooLargeError
+from app.services.ai import AIService, DocumentParsingError
+from app.services.storage import LocalStorage, StorageBackend
 
 
 def make_session() -> MagicMock:
     session = MagicMock()
     session.add = MagicMock()
+    session.execute = AsyncMock()
+    session.delete = AsyncMock()
+    session.flush = AsyncMock()
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
     session.rollback = AsyncMock()
@@ -47,37 +49,45 @@ def session() -> MagicMock:
     return make_session()
 
 
+@pytest.fixture
+def storage(tmp_path: Path) -> LocalStorage:
+    return LocalStorage(tmp_path)
+
+
 async def test_create_document_success(
     monkeypatch: pytest.MonkeyPatch,
     workspace: MagicMock,
     session: MagicMock,
-    tmp_path: Path,
+    storage: StorageBackend,
 ) -> None:
     file = make_file()
-    file_path = tmp_path / "report.txt"
 
     monkeypatch.setattr(
         document_service,
         "get_workspace",
         AsyncMock(return_value=workspace),
     )
-    monkeypatch.setattr(
-        document_service,
-        "save_file",
-        AsyncMock(return_value=file_path),
-    )
 
     document = await document_service.create_document(
         session=cast(AsyncSession, session),
         workspace_id=workspace.id,
         user_id=uuid.uuid4(),
+        storage=storage,
         file=file,
     )
 
     assert document.status == DocumentStatus.PENDING
-    session.add.assert_called_once()
+    assert document.file_path.startswith("documents/")
+    assert document.file_path.endswith(".txt")
+
+    assert await storage.exists(document.file_path)
+    assert await storage.read(document.file_path) == b"Test document"
+
+    session.add.assert_called_once_with(document)
+    session.flush.assert_awaited_once()
     session.commit.assert_awaited_once()
     session.refresh.assert_awaited_once_with(document)
+
     assert file.file.closed
 
 
@@ -92,6 +102,7 @@ async def test_create_document_success(
 async def test_process_document(
     monkeypatch: pytest.MonkeyPatch,
     session: MagicMock,
+    storage: StorageBackend,
     error: Exception | None,
     reason: str | None,
 ) -> None:
@@ -99,27 +110,45 @@ async def test_process_document(
         id=uuid.uuid4(),
         workspace_id=uuid.uuid4(),
         filename="report.pdf",
-        file_path="uploads/report.pdf",
+        file_path="documents/report.pdf",
         status=DocumentStatus.PENDING,
     )
+    await storage.save(document.file_path, b"Test PDF content")
     session.get = AsyncMock(return_value=document)
+
     session_context = MagicMock()
     session_context.__aenter__.return_value = session
-    monkeypatch.setattr(document_service, "SessionLocal", MagicMock(return_value=session_context))
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
     ai_service = MagicMock()
     ai_service.ingest_document = AsyncMock(side_effect=error)
 
-    await document_service.process_document(document.id, cast(AIService, ai_service))
+    await document_service.process_document(
+        document.id,
+        cast(AIService, ai_service),
+        storage,
+    )
 
     session.get.assert_awaited_once_with(Document, document.id)
-    ai_service.ingest_document.assert_awaited_once_with(
-        document_id=document.id,
-        workspace_id=document.workspace_id,
-        file_path=document.file_path,
-        filename=document.filename,
-    )
+
+    ai_service.ingest_document.assert_awaited_once()
+
+    call_kwargs = ai_service.ingest_document.await_args.kwargs
+
+    assert call_kwargs["document_id"] == document.id
+    assert call_kwargs["workspace_id"] == document.workspace_id
+    assert call_kwargs["filename"] == document.filename
+    assert call_kwargs["file_path"].name == "document.pdf"
+    assert call_kwargs["file_path"].exists() is False
+
     assert document.status == (DocumentStatus.FAILED if error else DocumentStatus.PROCESSED)
     assert document.failure_reason == reason
+
     session.commit.assert_awaited_once()
     session_context.__aexit__.assert_awaited_once()
 
@@ -128,6 +157,7 @@ async def test_create_document_unsupported_file_type(
     monkeypatch: pytest.MonkeyPatch,
     workspace: MagicMock,
     session: MagicMock,
+    storage: StorageBackend,
 ) -> None:
     file = make_file("report.exe")
 
@@ -138,13 +168,14 @@ async def test_create_document_unsupported_file_type(
     )
 
     save_mock = AsyncMock()
-    monkeypatch.setattr(document_service, "save_file", save_mock)
+    monkeypatch.setattr(storage, "save", save_mock)
 
     with pytest.raises(UnsupportedFileTypeError):
         await document_service.create_document(
             session=cast(AsyncSession, session),
             workspace_id=workspace.id,
             user_id=uuid.uuid4(),
+            storage=storage,
             file=file,
         )
 
@@ -158,24 +189,15 @@ async def test_create_document_commit_error_deletes_file(
     monkeypatch: pytest.MonkeyPatch,
     workspace: MagicMock,
     session: MagicMock,
-    tmp_path: Path,
+    storage: LocalStorage,
 ) -> None:
     file = make_file()
-    file_path = tmp_path / "report.txt"
 
     monkeypatch.setattr(
         document_service,
         "get_workspace",
         AsyncMock(return_value=workspace),
     )
-    monkeypatch.setattr(
-        document_service,
-        "save_file",
-        AsyncMock(return_value=file_path),
-    )
-
-    delete_mock = MagicMock()
-    monkeypatch.setattr(document_service, "delete_file", delete_mock)
 
     session.commit.side_effect = RuntimeError("Database error")
 
@@ -184,11 +206,19 @@ async def test_create_document_commit_error_deletes_file(
             session=cast(AsyncSession, session),
             workspace_id=workspace.id,
             user_id=uuid.uuid4(),
+            storage=storage,
             file=file,
         )
 
+    session.add.assert_called_once()
+    session.flush.assert_awaited_once()
+    session.refresh.assert_awaited_once()
+    session.commit.assert_awaited_once()
     session.rollback.assert_awaited_once()
-    delete_mock.assert_called_once_with(file_path)
+
+    documents_dir = storage.get_path("documents")
+    assert not documents_dir.exists() or not any(documents_dir.iterdir())
+
     assert file.file.closed
 
 
@@ -196,6 +226,7 @@ async def test_create_document_file_too_large(
     monkeypatch: pytest.MonkeyPatch,
     workspace: MagicMock,
     session: MagicMock,
+    storage: LocalStorage,
 ) -> None:
     file = make_file()
 
@@ -204,10 +235,13 @@ async def test_create_document_file_too_large(
         "get_workspace",
         AsyncMock(return_value=workspace),
     )
+
     monkeypatch.setattr(
         document_service,
-        "save_file",
-        AsyncMock(side_effect=StorageFileTooLargeError()),
+        "_read_upload",
+        AsyncMock(
+            side_effect=FileTooLargeError("File size exceeds the maximum allowed size of 10 MB")
+        ),
     )
 
     with pytest.raises(FileTooLargeError):
@@ -215,36 +249,59 @@ async def test_create_document_file_too_large(
             session=cast(AsyncSession, session),
             workspace_id=workspace.id,
             user_id=uuid.uuid4(),
+            storage=storage,
             file=file,
         )
 
     session.add.assert_not_called()
+    session.flush.assert_not_awaited()
     session.commit.assert_not_awaited()
+
+    documents_dir = storage.get_path("documents")
+    assert not documents_dir.exists() or not any(documents_dir.iterdir())
+
     assert file.file.closed
 
 
 async def test_ingest_document_failed_status_commit_error(
     monkeypatch: pytest.MonkeyPatch,
     session: MagicMock,
+    storage: StorageBackend,
 ) -> None:
     document = Document(
         id=uuid.uuid4(),
         workspace_id=uuid.uuid4(),
         filename="report.txt",
-        file_path="uploads/report.txt",
+        file_path="documents/report.txt",
         status=DocumentStatus.PENDING,
     )
+    await storage.save(document.file_path, b"Test document content")
     ai_service = MagicMock()
     ai_service.ingest_document = AsyncMock(side_effect=RuntimeError("Ingestion failed"))
+
     session.commit.side_effect = RuntimeError("Status update failed")
     session.get = AsyncMock(return_value=document)
+
     session_context = MagicMock()
     session_context.__aenter__.return_value = session
-    monkeypatch.setattr(document_service, "SessionLocal", MagicMock(return_value=session_context))
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
 
     with pytest.raises(RuntimeError, match="Status update failed"):
-        await document_service.process_document(document.id, cast(AIService, ai_service))
+        await document_service.process_document(
+            document.id,
+            cast(AIService, ai_service),
+            storage,
+        )
 
+    assert document.status == DocumentStatus.FAILED
+    assert document.failure_reason == "Document processing failed"
+
+    ai_service.ingest_document.assert_awaited_once()
     session.commit.assert_awaited_once()
     session.rollback.assert_awaited_once()
 
@@ -308,42 +365,37 @@ async def test_get_documents_success(
     assert session.execute.await_count == 2
 
 
-async def test_delete_document_success(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_delete_document_removes_database_record_and_file(
+    session: MagicMock,
+    storage: StorageBackend,
 ) -> None:
-    session = MagicMock()
-    session.execute = AsyncMock()
+    storage_key = "documents/test-document.txt"
+    await storage.save(storage_key, b"Test document")
 
-    document = Document(
-        workspace_id=uuid.uuid4(),
-        filename="report.txt",
-        file_path="uploads/report.txt",
-        status=DocumentStatus.PROCESSED,
-    )
+    document = MagicMock(spec=Document)
+    document.id = uuid.uuid4()
+    document.file_path = storage_key
 
     result = MagicMock()
     result.scalar_one_or_none.return_value = document
     session.execute.return_value = result
-    session.delete = AsyncMock()
-    session.commit = AsyncMock()
-    session.rollback = AsyncMock()
-
-    delete_file_mock = MagicMock()
-    monkeypatch.setattr(document_service, "delete_file", delete_file_mock)
 
     await document_service.delete_document(
         session=cast(AsyncSession, session),
-        document_id=uuid.uuid4(),
+        document_id=document.id,
         user_id=uuid.uuid4(),
+        storage=storage,
     )
 
+    assert not await storage.exists(storage_key)
     session.delete.assert_awaited_once_with(document)
     session.commit.assert_awaited_once()
     session.rollback.assert_not_awaited()
-    delete_file_mock.assert_called_once_with(Path(document.file_path))
 
 
-async def test_delete_document_not_found() -> None:
+async def test_delete_document_not_found(
+    storage: StorageBackend,
+) -> None:
     session = MagicMock()
     result = MagicMock()
     result.scalar_one_or_none.return_value = None
@@ -356,6 +408,7 @@ async def test_delete_document_not_found() -> None:
             session=cast(AsyncSession, session),
             document_id=uuid.uuid4(),
             user_id=uuid.uuid4(),
+            storage=storage,
         )
 
     session.delete.assert_not_awaited()
@@ -363,14 +416,17 @@ async def test_delete_document_not_found() -> None:
 
 
 async def test_delete_document_commit_error(
-    monkeypatch: pytest.MonkeyPatch,
+    storage: StorageBackend,
 ) -> None:
     session = MagicMock()
+
+    storage_key = "documents/report.txt"
+    await storage.save(storage_key, b"Test document")
 
     document = Document(
         workspace_id=uuid.uuid4(),
         filename="report.txt",
-        file_path="uploads/report.txt",
+        file_path=storage_key,
         status=DocumentStatus.PROCESSED,
     )
 
@@ -381,16 +437,203 @@ async def test_delete_document_commit_error(
     session.commit = AsyncMock(side_effect=RuntimeError("Database error"))
     session.rollback = AsyncMock()
 
-    delete_file_mock = MagicMock()
-    monkeypatch.setattr(document_service, "delete_file", delete_file_mock)
-
     with pytest.raises(RuntimeError, match="Database error"):
         await document_service.delete_document(
             session=cast(AsyncSession, session),
             document_id=uuid.uuid4(),
             user_id=uuid.uuid4(),
+            storage=storage,
+        )
+
+    session.delete.assert_awaited_once_with(document)
+    session.commit.assert_awaited_once()
+    session.rollback.assert_awaited_once()
+
+    assert await storage.exists(storage_key)
+    assert await storage.read(storage_key) == b"Test document"
+
+
+async def test_delete_document_when_file_is_missing(
+    session: MagicMock,
+    storage: StorageBackend,
+) -> None:
+    storage_key = "documents/missing.txt"
+
+    document = MagicMock(spec=Document)
+    document.id = uuid.uuid4()
+    document.file_path = storage_key
+
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = document
+    session.execute.return_value = result
+
+    assert not await storage.exists(storage_key)
+
+    await document_service.delete_document(
+        session=cast(AsyncSession, session),
+        document_id=document.id,
+        user_id=uuid.uuid4(),
+        storage=storage,
+    )
+
+    assert not await storage.exists(storage_key)
+    session.delete.assert_awaited_once_with(document)
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_awaited()
+
+
+async def test_delete_document_restores_file_on_database_error(
+    session: MagicMock,
+    storage: StorageBackend,
+) -> None:
+    storage_key = "documents/restore.txt"
+    original_content = b"Important document"
+
+    await storage.save(storage_key, original_content)
+
+    document = MagicMock(spec=Document)
+    document.id = uuid.uuid4()
+    document.file_path = storage_key
+
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = document
+    session.execute.return_value = result
+
+    session.commit.side_effect = RuntimeError("Database error")
+
+    with pytest.raises(RuntimeError, match="Database error"):
+        await document_service.delete_document(
+            session=cast(AsyncSession, session),
+            document_id=document.id,
+            user_id=uuid.uuid4(),
+            storage=storage,
         )
 
     session.delete.assert_awaited_once_with(document)
     session.rollback.assert_awaited_once()
-    delete_file_mock.assert_not_called()
+
+    assert await storage.exists(storage_key)
+    assert await storage.read(storage_key) == original_content
+
+
+async def test_delete_document_storage_error(
+    session: MagicMock,
+    storage: StorageBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage_key = "documents/delete-error.txt"
+    await storage.save(storage_key, b"Test document")
+
+    document = MagicMock(spec=Document)
+    document.id = uuid.uuid4()
+    document.file_path = storage_key
+
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = document
+    session.execute.return_value = result
+
+    delete_mock = AsyncMock(side_effect=RuntimeError("Storage delete failed"))
+    monkeypatch.setattr(storage, "delete", delete_mock)
+
+    with pytest.raises(RuntimeError, match="Storage delete failed"):
+        await document_service.delete_document(
+            session=cast(AsyncSession, session),
+            document_id=document.id,
+            user_id=uuid.uuid4(),
+            storage=storage,
+        )
+
+    delete_mock.assert_awaited_once_with(storage_key)
+    session.delete.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+    assert await storage.exists(storage_key)
+
+
+async def test_create_document_database_error_cleans_up_file(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace: MagicMock,
+    session: MagicMock,
+    storage: StorageBackend,
+) -> None:
+    file = make_file()
+
+    monkeypatch.setattr(
+        document_service,
+        "get_workspace",
+        AsyncMock(return_value=workspace),
+    )
+
+    session.commit.side_effect = RuntimeError("Database error")
+
+    ai_service = MagicMock()
+    ai_service.ingest_document = AsyncMock()
+
+    with pytest.raises(RuntimeError, match="Database error"):
+        await document_service.create_document(
+            session=cast(AsyncSession, session),
+            workspace_id=workspace.id,
+            user_id=uuid.uuid4(),
+            storage=storage,
+            file=file,
+        )
+
+    document = session.add.call_args.args[0]
+    storage_key = document.file_path
+
+    assert storage_key.startswith("documents/")
+    assert not await storage.exists(storage_key)
+
+    session.rollback.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    session.flush.assert_awaited_once()
+    session.refresh.assert_awaited_once()
+
+    ai_service.ingest_document.assert_not_awaited()
+    assert file.file.closed
+
+
+async def test_create_document_storage_error_cleans_up_file(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace: MagicMock,
+    session: MagicMock,
+    storage: StorageBackend,
+) -> None:
+    file = make_file()
+    saved_keys: list[str] = []
+
+    monkeypatch.setattr(
+        document_service,
+        "get_workspace",
+        AsyncMock(return_value=workspace),
+    )
+
+    original_save = storage.save
+
+    async def failing_save(key: str, data: bytes) -> None:
+        saved_keys.append(key)
+        await original_save(key, data)
+        raise RuntimeError("Storage write failed")
+
+    monkeypatch.setattr(storage, "save", failing_save)
+
+    ai_service = MagicMock()
+    ai_service.ingest_document = AsyncMock()
+
+    with pytest.raises(RuntimeError, match="Storage write failed"):
+        await document_service.create_document(
+            session=cast(AsyncSession, session),
+            workspace_id=workspace.id,
+            user_id=uuid.uuid4(),
+            storage=storage,
+            file=file,
+        )
+
+    assert len(saved_keys) == 1
+    assert not await storage.exists(saved_keys[0])
+
+    session.add.assert_not_called()
+    session.commit.assert_not_awaited()
+    ai_service.ingest_document.assert_not_awaited()
+
+    assert file.file.closed
