@@ -66,3 +66,7 @@ class UnsupportedFileTypeError(BadRequestError):
 
 class FileTooLargeError(AppError):
     pass
+
+
+class RateLimitExceededError(AppError):
+    pass
