@@ -2,8 +2,10 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import ConflictError
 from app.models.workspace import Workspace
 
 
@@ -24,8 +26,13 @@ async def list_workspaces(
 async def create_workspace(session: AsyncSession, *, name: str, owner_id: UUID) -> Workspace:
     workspace = Workspace(name=name, owner_id=owner_id)
 
-    session.add(workspace)
-    await session.commit()
+    try:
+        session.add(workspace)
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ConflictError("A workspace with this name already exists") from exc
+
     await session.refresh(workspace)
     return workspace
 

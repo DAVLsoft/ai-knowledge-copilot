@@ -135,7 +135,7 @@ async def clear_history(session: SessionDep, workspace_id: UUID, user: CurrentUs
     "",
     status_code=status.HTTP_201_CREATED,
     response_model=WorkspaceRead,
-    responses=documented_errors(HTTPStatus.BAD_REQUEST),
+    responses=documented_errors(HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT),
 )
 async def workspace_create(
     session: SessionDep, user: CurrentUser, data: WorkspaceCreate
