@@ -12,7 +12,7 @@ from app.schemas.health import HealthRead
 router = APIRouter(prefix="/health", tags=["health"])
 
 
-@router.get("", responses=documented_errors(HTTPStatus.SERVICE_UNAVAILABLE))
+@router.get("")
 async def liveness() -> HealthRead:
     return HealthRead()
 
