@@ -491,6 +491,66 @@ async def test_list_documents(
         assert empty_page.json() == {"items": [], "total": 1, "limit": 1, "offset": offset}
 
 
+async def test_document_filters_and_sort_apply_before_pagination(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    other_workspace = await create_workspace(db_session, owner_id=user.id, name="Other workspace")
+    db_session.add_all(
+        [
+            Document(workspace_id=workspace_id, filename=filename, file_path=key, status=status)
+            for workspace_id, filename, key, status in (
+                (workspace.id, "report-z.pdf", "documents/z.pdf", DocumentStatus.PROCESSED),
+                (workspace.id, "report-a.PDF", "documents/opaque-key", DocumentStatus.PROCESSED),
+                (workspace.id, "report-b.pdf", "documents/b.pdf", DocumentStatus.FAILED),
+                (workspace.id, "report-c.txt", "documents/c.txt", DocumentStatus.PROCESSED),
+                (workspace.id, "notes.pdf", "documents/notes.pdf", DocumentStatus.PROCESSED),
+                (other_workspace.id, "report-d.pdf", "documents/d.pdf", DocumentStatus.PROCESSED),
+            )
+        ]
+    )
+    await db_session.commit()
+    login = await client.post("/api/v1/login", data={"username": user.email, "password": PASSWORD})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    path = f"/api/v1/workspaces/{workspace.id}/documents"
+    filters: dict[str, str | int] = {
+        "search": "REPORT",
+        "status": "processed",
+        "format": "pdf",
+        "sort_by": "filename",
+        "limit": 1,
+    }
+
+    for direction, offset, filenames in (
+        ("asc", 0, ["report-a.PDF"]),
+        ("desc", 0, ["report-z.pdf"]),
+        ("asc", 1, ["report-z.pdf"]),
+        ("asc", 2, []),
+    ):
+        response = await client.get(
+            path, headers=headers, params={**filters, "sort_order": direction, "offset": offset}
+        )
+
+        assert response.status_code == 200
+        page = response.json()
+        assert [item["filename"] for item in page["items"]] == filenames
+        assert (page["total"], page["limit"], page["offset"]) == (2, 1, offset)
+
+    for invalid in (
+        {"status": "done"},
+        {"format": "exe"},
+        {"sort_by": "name"},
+        {"sort_order": "up"},
+        {"limit": 0},
+        {"limit": 101},
+        {"offset": -1},
+    ):
+        response = await client.get(path, headers=headers, params=invalid)
+        assert response.status_code == 422
+
+
 async def test_list_documents_database_error(
     client: AsyncClient,
     db_session: AsyncSession,

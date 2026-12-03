@@ -340,10 +340,15 @@ async def test_get_workspace_not_found() -> None:
     session.execute.assert_awaited_once()
 
 
-@pytest.mark.parametrize("offset", [0, 2**63], ids=["first-page", "past-end"])
+@pytest.mark.parametrize(
+    ("offset", "sort_order"),
+    [(0, "asc"), (0, "desc"), (2**63, "asc")],
+    ids=["ascending", "descending", "past-end"],
+)
 async def test_get_documents_success(
     workspace: MagicMock,
     offset: int,
+    sort_order: str,
 ) -> None:
     session = MagicMock()
 
@@ -363,6 +368,8 @@ async def test_get_documents_success(
         workspace_id=workspace.id,
         user_id=uuid.uuid4(),
         offset=offset,
+        sort_by="filename",
+        sort_order=sort_order,
     )
 
     assert total == 3
@@ -371,6 +378,8 @@ async def test_get_documents_success(
     if offset == 0:
         assert found == documents
         session.scalars.assert_awaited_once()
+        statement = session.scalars.await_args.args[0]
+        assert f"ORDER BY documents.filename {sort_order.upper()}, documents.id" in str(statement)
     else:
         assert found == []
         session.scalars.assert_not_awaited()

@@ -95,6 +95,54 @@ async def test_workspace_endpoints_require_authentication(client: AsyncClient, m
     assert response.headers["www-authenticate"] == "Bearer"
 
 
+async def test_workspace_search_and_sort_apply_before_pagination(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    owner = await create_user(db_session)
+    other = await create_user(db_session, email="other@example.com", username="other")
+    db_session.add_all(
+        [
+            Workspace(name="Eng_Zeta", owner_id=owner.id),
+            Workspace(name="Eng_Alpha", owner_id=owner.id),
+            Workspace(name="EngXHidden", owner_id=owner.id),
+            Workspace(name="Eng_Foreign", owner_id=other.id),
+        ]
+    )
+    await db_session.commit()
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    for direction, expected in (("asc", "Eng_Alpha"), ("desc", "Eng_Zeta")):
+        response = await client.get(
+            "/api/v1/workspaces",
+            headers=headers,
+            params={"search": "  eNG_  ", "sort_by": "name", "sort_order": direction, "limit": 1},
+        )
+
+        assert response.status_code == 200
+        page = response.json()
+        assert [item["name"] for item in page["items"]] == [expected]
+        assert (page["total"], page["limit"], page["offset"]) == (2, 1, 0)
+
+
+async def test_workspace_list_rejects_invalid_query_parameters(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    owner = await create_user(db_session)
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    for params in (
+        {"sort_by": "filename"},
+        {"sort_order": "up"},
+        {"limit": 0},
+        {"limit": 101},
+        {"offset": -1},
+    ):
+        response = await client.get("/api/v1/workspaces", headers=headers, params=params)
+        assert response.status_code == 422
+
+
 @pytest.mark.parametrize("payload", [{"name": "   "}, {"name": "Docs", "owner_id": "ignored"}])
 async def test_create_workspace_rejects_invalid_body(
     client: AsyncClient, db_session: AsyncSession, payload: dict[str, str]
