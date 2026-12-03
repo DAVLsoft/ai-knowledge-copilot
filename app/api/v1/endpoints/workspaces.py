@@ -48,6 +48,7 @@ async def workspace_list(
     responses=documented_errors(
         HTTPStatus.BAD_REQUEST,
         HTTPStatus.NOT_FOUND,
+        HTTPStatus.INTERNAL_SERVER_ERROR,
         HTTPStatus.BAD_GATEWAY,
         HTTPStatus.SERVICE_UNAVAILABLE,
         HTTPStatus.GATEWAY_TIMEOUT,
@@ -130,7 +131,12 @@ async def clear_history(session: SessionDep, workspace_id: UUID, user: CurrentUs
     await chat_history_service.clear_messages(session=session, workspace_id=workspace.id)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_model=WorkspaceRead)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=WorkspaceRead,
+    responses=documented_errors(HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT),
+)
 async def workspace_create(
     session: SessionDep, user: CurrentUser, data: WorkspaceCreate
 ) -> Workspace:
