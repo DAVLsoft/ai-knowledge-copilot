@@ -37,6 +37,7 @@ router = APIRouter(tags=["auth"], responses=documented_errors(HTTPStatus.UNPROCE
     status_code=status.HTTP_201_CREATED,
     response_model=UserRead,
     responses=documented_errors(
+        HTTPStatus.BAD_REQUEST,
         HTTPStatus.CONFLICT,
         HTTPStatus.TOO_MANY_REQUESTS,
     ),
@@ -62,6 +63,7 @@ async def register(
     "/login",
     response_model=LoginRead,  # noqa: FAST001 -- Keep explicit API response contract.
     responses=documented_errors(
+        HTTPStatus.BAD_REQUEST,
         HTTPStatus.UNAUTHORIZED,
         HTTPStatus.TOO_MANY_REQUESTS,
     ),

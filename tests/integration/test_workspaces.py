@@ -183,6 +183,42 @@ async def test_delete_workspace_from_another_user_returns_404(
     assert await db_session.get(Workspace, workspace.id) is not None
 
 
+async def test_workspace_names_are_unique_per_owner(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    owner = await create_user(db_session)
+    other = await create_user(db_session, email="other@example.com", username="other")
+    owner_tokens = await create_auth_session(db_session, owner)
+    other_tokens = await create_auth_session(db_session, other)
+    owner_headers = {"Authorization": f"Bearer {owner_tokens.access_token}"}
+    other_headers = {"Authorization": f"Bearer {other_tokens.access_token}"}
+    path = "/api/v1/workspaces"
+
+    first = await client.post(path, headers=owner_headers, json={"name": "Engineering"})
+    assert first.status_code == 201
+    assert first.json()["owner_id"] == str(owner.id)
+
+    duplicate = await client.post(path, headers=owner_headers, json={"name": "  Engineering  "})
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {"detail": "A workspace with this name already exists"}
+
+    same_name = await client.post(path, headers=other_headers, json={"name": "Engineering"})
+    assert same_name.status_code == 201
+    assert same_name.json()["owner_id"] == str(other.id)
+    assert same_name.json()["id"] != first.json()["id"]
+
+    own_workspaces = await client.get(path, headers=owner_headers)
+    assert own_workspaces.status_code == 200
+    assert own_workspaces.json() == [first.json()]
+
+
+async def test_create_workspace_documents_conflict(client: AsyncClient) -> None:
+    response = await client.get("/api/v1/openapi.json")
+    assert response.status_code == 200
+    responses = response.json()["paths"]["/api/v1/workspaces"]["post"]["responses"]
+    assert "409" in responses
+
+
 @pytest.mark.parametrize("method", ["GET", "POST"])
 async def test_workspace_endpoints_require_authentication(client: AsyncClient, method: str) -> None:
     response = await client.request(method, "/api/v1/workspaces", json={"name": "Engineering"})
