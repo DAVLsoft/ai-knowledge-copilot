@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from http import HTTPStatus
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Query, status
@@ -10,10 +10,12 @@ from app.core.errors import NotFoundError
 from app.exception_handlers import documented_errors
 from app.models.chat_message import WorkspaceChatMessage
 from app.models.workspace import Workspace
+from app.schemas.pagination import WorkspaceListResponse
 from app.schemas.workspace import (
     ChatRequest,
     WorkspaceChatMessageRead,
     WorkspaceCreate,
+    WorkspaceListParams,
     WorkspaceRead,
     WorkspaceUpdate,
 )
@@ -28,25 +30,28 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=list[WorkspaceRead])
+@router.get("")
 async def workspace_list(
     session: SessionDep,
     user: CurrentUser,
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    search: Annotated[str | None, Query(max_length=255)] = None,
-    sort_by: Annotated[Literal["name", "created_at", "updated_at"], Query()] = "created_at",
-    sort_order: Annotated[Literal["asc", "desc"], Query()] = "asc",
-) -> Sequence[Workspace]:
-    """List and filter workspaces owned by the authenticated user."""
-    return await workspace_service.list_workspaces(
+    params: Annotated[WorkspaceListParams, Query()],
+) -> WorkspaceListResponse:
+    """List workspaces owned by the authenticated user."""
+    items, total = await workspace_service.list_workspaces(
         session=session,
         owner_id=user.id,
-        offset=offset,
-        limit=limit,
-        search=search,
-        sort_by=sort_by,
-        sort_order=sort_order,
+        search=params.search,
+        offset=params.offset,
+        limit=params.limit,
+        sort_by=params.sort_by,
+        sort_order=params.sort_order,
+    )
+
+    return WorkspaceListResponse(
+        items=[WorkspaceRead.model_validate(item) for item in items],
+        total=total,
+        limit=params.limit,
+        offset=params.offset,
     )
 
 
@@ -158,7 +163,10 @@ async def workspace_create(
 @router.patch(
     "/{workspace_id}",
     response_model=WorkspaceRead,
-    responses=documented_errors(HTTPStatus.NOT_FOUND),
+    responses=documented_errors(
+        HTTPStatus.NOT_FOUND,
+        HTTPStatus.CONFLICT,
+    ),
 )
 async def workspace_update(
     workspace_id: UUID,

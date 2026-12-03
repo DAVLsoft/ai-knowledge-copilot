@@ -2,6 +2,7 @@ import asyncio
 import logging
 import tempfile
 import uuid
+from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal
@@ -237,19 +238,27 @@ async def get_documents(
     file_format: Literal["pdf", "docx", "txt", "md"] | None = None,
     sort_by: Literal["filename", "status", "created_at", "updated_at"] = "created_at",
     sort_order: Literal["asc", "desc"] = "desc",
-) -> list[Document]:
+) -> tuple[Sequence[Document], int]:
     await get_workspace(session, workspace_id, user_id)
 
     query = select(Document).where(Document.workspace_id == workspace_id)
 
-    if search and search.strip():
-        query = query.where(Document.filename.ilike(f"%{search.strip()}%"))
+    term = (search or "").strip()
+    if term:
+        query = query.where(Document.filename.icontains(term, autoescape=True))
 
     if status is not None:
         query = query.where(Document.status == status)
 
     if file_format is not None:
-        query = query.where(func.lower(Document.filename).like(f"%.{file_format}"))
+        query = query.where(Document.filename.iendswith(f".{file_format}"))
+
+    total = await session.scalar(
+        select(func.count()).select_from(query.subquery())
+    ) or 0
+
+    if offset >= total:
+        return [], total
 
     sort_columns = {
         "filename": Document.filename,
@@ -259,15 +268,13 @@ async def get_documents(
     }
 
     sort_column = sort_columns[sort_by]
+    ordering = sort_column.desc() if sort_order == "desc" else sort_column.asc()
 
-    if sort_order == "desc":
-        query = query.order_by(sort_column.desc(), Document.id)
-    else:
-        query = query.order_by(sort_column.asc(), Document.id)
+    result = await session.scalars(
+        query.order_by(ordering, Document.id).offset(offset).limit(limit)
+    )
 
-    result = await session.scalars(query.offset(offset).limit(limit))
-
-    return list(result.all())
+    return result.all(), total
 
 
 async def delete_document(

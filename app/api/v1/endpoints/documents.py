@@ -1,14 +1,14 @@
 import uuid
 from http import HTTPStatus
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, File, Query, UploadFile, status
 
 from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep
 from app.exception_handlers import documented_errors
 from app.models import Document
-from app.models.document import DocumentStatus
-from app.schemas.document import DocumentRead
+from app.schemas.document import DocumentListParams, DocumentRead
+from app.schemas.pagination import DocumentListResponse
 from app.services.document import (
     create_document,
     get_documents,
@@ -57,37 +57,31 @@ async def upload_document(
 @router.get(
     "/workspaces/{workspace_id}/documents",
     status_code=status.HTTP_200_OK,
-    response_model=list[DocumentRead],
 )
 async def list_documents(
     workspace_id: uuid.UUID,
     session: SessionDep,
     current_user: CurrentUser,
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    search: Annotated[str | None, Query(max_length=255)] = None,
-    document_status: Annotated[DocumentStatus | None, Query(alias="status")] = None,
-    file_format: Annotated[
-        Literal["pdf", "docx", "txt", "md"] | None,
-        Query(alias="format"),
-    ] = None,
-    sort_by: Annotated[
-        Literal["filename", "status", "created_at", "updated_at"],
-        Query(),
-    ] = "created_at",
-    sort_order: Annotated[Literal["asc", "desc"], Query()] = "desc",
-) -> list[Document]:
-    return await get_documents(
+    params: Annotated[DocumentListParams, Query()],
+) -> DocumentListResponse:
+    items, total = await get_documents(
         session=session,
         workspace_id=workspace_id,
         user_id=current_user.id,
-        offset=offset,
-        limit=limit,
-        search=search,
-        status=document_status,
-        file_format=file_format,
-        sort_by=sort_by,
-        sort_order=sort_order,
+        search=params.search,
+        offset=params.offset,
+        limit=params.limit,
+        status=params.status,
+        file_format=params.format,
+        sort_by=params.sort_by,
+        sort_order=params.sort_order,
+    )
+
+    return DocumentListResponse(
+        items=[DocumentRead.model_validate(item) for item in items],
+        total=total,
+        limit=params.limit,
+        offset=params.offset,
     )
 
 

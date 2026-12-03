@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,11 +24,19 @@ async def list_workspaces(
     search: str | None = None,
     sort_by: Literal["name", "created_at", "updated_at"] = "created_at",
     sort_order: Literal["asc", "desc"] = "asc",
-) -> Sequence[Workspace]:
+) -> tuple[Sequence[Workspace], int]:
     query = select(Workspace).where(Workspace.owner_id == owner_id)
 
-    if search and search.strip():
-        query = query.where(Workspace.name.ilike(f"%{search.strip()}%"))
+    term = (search or "").strip()
+    if term:
+        query = query.where(Workspace.name.icontains(term, autoescape=True))
+
+    total = await session.scalar(
+        select(func.count()).select_from(query.subquery())
+    ) or 0
+
+    if offset >= total:
+        return [], total
 
     sort_columns = {
         "name": Workspace.name,
@@ -37,15 +45,13 @@ async def list_workspaces(
     }
 
     sort_column = sort_columns[sort_by]
+    ordering = sort_column.desc() if sort_order == "desc" else sort_column.asc()
 
-    if sort_order == "desc":
-        query = query.order_by(sort_column.desc(), Workspace.id)
-    else:
-        query = query.order_by(sort_column.asc(), Workspace.id)
+    result = await session.scalars(
+        query.order_by(ordering, Workspace.id).offset(offset).limit(limit)
+    )
 
-    result = await session.scalars(query.offset(offset).limit(limit))
-
-    return result.all()
+    return result.all(), total
 
 
 async def create_workspace(
@@ -108,6 +114,12 @@ async def update_workspace(
         await session.refresh(workspace)
 
         return workspace
+
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ConflictError(
+            "A workspace with this name already exists"
+        ) from exc
 
     except Exception:
         await session.rollback()
