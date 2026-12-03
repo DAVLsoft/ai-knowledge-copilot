@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
+from typing import Literal
 
 from fastapi import UploadFile
 from sqlalchemy import func, select
@@ -229,13 +230,14 @@ async def get_documents(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
-    search: str | None = None,
+    *,
     offset: int = 0,
     limit: int = 50,
-    document_status: DocumentStatus | None = None,
-    file_format: str | None = None,
-    sort_by: str = "created_at",
-    sort_order: str = "desc",
+    search: str | None = None,
+    status: DocumentStatus | None = None,
+    file_format: Literal["pdf", "docx", "txt", "md"] | None = None,
+    sort_by: Literal["filename", "status", "created_at", "updated_at"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
 ) -> tuple[Sequence[Document], int]:
     await get_workspace(session, workspace_id, user_id)
 
@@ -245,24 +247,26 @@ async def get_documents(
     if term:
         query = query.where(Document.filename.icontains(term, autoescape=True))
 
-    if document_status is not None:
-        query = query.where(Document.status == document_status)
+    if status is not None:
+        query = query.where(Document.status == status)
 
     if file_format is not None:
         query = query.where(Document.filename.iendswith(f".{file_format}"))
 
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
+
     if offset >= total:
         return [], total
 
-    columns = {
+    sort_columns = {
         "filename": Document.filename,
         "status": Document.status,
         "created_at": Document.created_at,
         "updated_at": Document.updated_at,
     }
-    column = columns[sort_by]
-    ordering = column.desc() if sort_order == "desc" else column.asc()
+
+    sort_column = sort_columns[sort_by]
+    ordering = sort_column.desc() if sort_order == "desc" else sort_column.asc()
 
     result = await session.scalars(
         query.order_by(ordering, Document.id).offset(offset).limit(limit)
@@ -293,12 +297,14 @@ async def delete_document(
 
     storage_key = document.file_path
     file_content: bytes | None = None
-
-    if await storage.exists(storage_key):
-        with suppress(FileNotFoundError):
-            file_content = await storage.read(storage_key)
+    deletion_attempted = False
 
     try:
+        if await storage.exists(storage_key):
+            with suppress(FileNotFoundError):
+                file_content = await storage.read(storage_key)
+
+        deletion_attempted = True
         await storage.delete(storage_key)
 
         await session.delete(document)
@@ -307,7 +313,7 @@ async def delete_document(
     except Exception:
         await session.rollback()
 
-        if file_content is not None:
+        if deletion_attempted and file_content is not None:
             try:
                 await storage.save(storage_key, file_content)
             except Exception:

@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, status
 
-from app.api.deps import AIServiceDep, CurrentUser, SessionDep
+from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep
 from app.core.errors import NotFoundError
 from app.exception_handlers import documented_errors
 from app.models.chat_message import WorkspaceChatMessage
@@ -17,6 +17,7 @@ from app.schemas.workspace import (
     WorkspaceCreate,
     WorkspaceListParams,
     WorkspaceRead,
+    WorkspaceUpdate,
 )
 from app.services import chat_history as chat_history_service
 from app.services import workspace as workspace_service
@@ -45,6 +46,7 @@ async def workspace_list(
         sort_by=params.sort_by,
         sort_order=params.sort_order,
     )
+
     return WorkspaceListResponse(
         items=[WorkspaceRead.model_validate(item) for item in items],
         total=total,
@@ -156,3 +158,56 @@ async def workspace_create(
         owner_id=user.id,
         name=data.name,
     )
+
+
+@router.patch(
+    "/{workspace_id}",
+    response_model=WorkspaceRead,
+    responses=documented_errors(
+        HTTPStatus.NOT_FOUND,
+        HTTPStatus.CONFLICT,
+    ),
+)
+async def workspace_update(
+    workspace_id: UUID,
+    data: WorkspaceUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> Workspace:
+    """Update an owned workspace."""
+
+    workspace = await workspace_service.update_workspace(
+        session=session,
+        workspace_id=workspace_id,
+        owner_id=user.id,
+        name=data.name,
+    )
+
+    if workspace is None:
+        raise NotFoundError("Workspace not found")
+
+    return workspace
+
+
+@router.delete(
+    "/{workspace_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=documented_errors(HTTPStatus.NOT_FOUND),
+)
+async def workspace_delete(
+    workspace_id: UUID,
+    session: SessionDep,
+    user: CurrentUser,
+    storage: StorageDep,
+) -> None:
+    """Delete an owned workspace and its related data."""
+
+    deleted = await workspace_service.delete_workspace(
+        session=session,
+        workspace_id=workspace_id,
+        owner_id=user.id,
+        storage=storage,
+    )
+
+    if not deleted:
+        raise NotFoundError("Workspace not found")

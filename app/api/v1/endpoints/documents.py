@@ -54,7 +54,10 @@ async def upload_document(
     return document
 
 
-@router.get("/workspaces/{workspace_id}/documents")
+@router.get(
+    "/workspaces/{workspace_id}/documents",
+    status_code=status.HTTP_200_OK,
+)
 async def list_documents(
     workspace_id: uuid.UUID,
     session: SessionDep,
@@ -68,11 +71,12 @@ async def list_documents(
         search=params.search,
         offset=params.offset,
         limit=params.limit,
-        document_status=params.status,
+        status=params.status,
         file_format=params.format,
         sort_by=params.sort_by,
         sort_order=params.sort_order,
     )
+
     return DocumentListResponse(
         items=[DocumentRead.model_validate(item) for item in items],
         total=total,

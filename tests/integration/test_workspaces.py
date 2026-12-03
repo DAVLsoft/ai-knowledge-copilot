@@ -3,12 +3,19 @@ from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
+from app.models.document import Document, DocumentStatus
 from app.models.workspace import Workspace
 from app.services.ai import LLMTimeoutError, StubAIService
 from app.services.auth import create_auth_session
-from tests.integration.factories import create_user
+from tests.fakes.storage import FakeStorage
+from tests.integration.factories import (
+    create_user,
+    create_workspace,
+)
 
 
 async def test_create_workspace_and_list_only_own_workspaces(
@@ -45,6 +52,142 @@ async def test_create_workspace_and_list_only_own_workspaces(
         )
         assert empty_page.status_code == 200
         assert empty_page.json() == {"items": [], "total": 1, "limit": 1, "offset": offset}
+
+
+async def test_update_workspace(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.patch(
+        f"/api/v1/workspaces/{workspace.id}",
+        headers=headers,
+        json={"name": "Updated workspace"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "Updated workspace"
+    assert response.json()["id"] == str(workspace.id)
+
+    await db_session.refresh(workspace)
+    assert workspace.name == "Updated workspace"
+
+
+async def test_update_workspace_from_another_user_returns_404(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(db_session)
+    other = await create_user(
+        db_session,
+        email="other@example.com",
+        username="other",
+    )
+
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+
+    tokens = await create_auth_session(db_session, other)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.patch(
+        f"/api/v1/workspaces/{workspace.id}",
+        headers=headers,
+        json={"name": "Unauthorized rename"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Workspace not found"
+
+    await db_session.refresh(workspace)
+    assert workspace.name != "Unauthorized rename"
+
+
+async def test_delete_workspace_cleans_up_related_data(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    fake_storage: FakeStorage,
+) -> None:
+    owner = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+
+    document = Document(
+        workspace_id=workspace.id,
+        filename="report.txt",
+        file_path="documents/report.txt",
+        status=DocumentStatus.PROCESSED,
+    )
+
+    storage_key = document.file_path
+    await fake_storage.save(storage_key, b"Test document")
+
+    message = WorkspaceChatMessage(
+        workspace_id=workspace.id,
+        role=ChatMessageRole.USER,
+        content="Test message",
+        sources=[],
+    )
+
+    db_session.add_all([document, message])
+    await db_session.commit()
+
+    document_id = document.id
+    message_id = message.id
+    workspace_id = workspace.id
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.delete(
+        f"/api/v1/workspaces/{workspace_id}",
+        headers=headers,
+    )
+
+    assert response.status_code == 204
+
+    assert not await fake_storage.exists(storage_key)
+
+    assert await db_session.scalar(select(Workspace).where(Workspace.id == workspace_id)) is None
+
+    assert await db_session.scalar(select(Document).where(Document.id == document_id)) is None
+
+    assert (
+        await db_session.scalar(
+            select(WorkspaceChatMessage).where(WorkspaceChatMessage.id == message_id)
+        )
+        is None
+    )
+
+
+async def test_delete_workspace_from_another_user_returns_404(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(db_session)
+    other = await create_user(
+        db_session,
+        email="other@example.com",
+        username="other",
+    )
+
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+
+    tokens = await create_auth_session(db_session, other)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.delete(
+        f"/api/v1/workspaces/{workspace.id}",
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Workspace not found"
+
+    assert await db_session.get(Workspace, workspace.id) is not None
 
 
 async def test_workspace_names_are_unique_per_owner(
@@ -252,3 +395,209 @@ async def test_owned_workspace_chat_returns_504_when_ai_times_out(
     )
     assert response.status_code == 504
     assert response.json() == {"detail": "The AI model did not respond in time"}
+
+
+async def test_list_workspaces_search_pagination_and_sorting(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(db_session)
+
+    workspaces = [
+        Workspace(name="Alpha", owner_id=owner.id),
+        Workspace(name="Alpine", owner_id=owner.id),
+        Workspace(name="Beta", owner_id=owner.id),
+        Workspace(name="Gamma", owner_id=owner.id),
+    ]
+
+    db_session.add_all(workspaces)
+    await db_session.commit()
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.get(
+        "/api/v1/workspaces",
+        headers=headers,
+        params={
+            "search": "Al",
+            "sort_by": "name",
+            "sort_order": "asc",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 2
+    assert data["limit"] == 50
+    assert data["offset"] == 0
+    assert [item["name"] for item in data["items"]] == [
+        "Alpha",
+        "Alpine",
+    ]
+
+    response = await client.get(
+        "/api/v1/workspaces",
+        headers=headers,
+        params={
+            "limit": 2,
+            "offset": 0,
+            "sort_by": "name",
+            "sort_order": "asc",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 4
+    assert data["limit"] == 2
+    assert data["offset"] == 0
+    assert [item["name"] for item in data["items"]] == [
+        "Alpha",
+        "Alpine",
+    ]
+
+    response = await client.get(
+        "/api/v1/workspaces",
+        headers=headers,
+        params={
+            "limit": 2,
+            "offset": 2,
+            "sort_by": "name",
+            "sort_order": "asc",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 4
+    assert data["limit"] == 2
+    assert data["offset"] == 2
+    assert [item["name"] for item in data["items"]] == [
+        "Beta",
+        "Gamma",
+    ]
+
+    response = await client.get(
+        "/api/v1/workspaces",
+        headers=headers,
+        params={
+            "sort_by": "name",
+            "sort_order": "desc",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 4
+    assert data["limit"] == 50
+    assert data["offset"] == 0
+    assert [item["name"] for item in data["items"]] == [
+        "Gamma",
+        "Beta",
+        "Alpine",
+        "Alpha",
+    ]
+
+
+async def test_list_workspaces_search_respects_ownership(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(db_session)
+    other = await create_user(
+        db_session,
+        email="other@example.com",
+        username="other",
+    )
+
+    db_session.add_all(
+        [
+            Workspace(name="Engineering", owner_id=owner.id),
+            Workspace(name="Engineering Private", owner_id=other.id),
+        ]
+    )
+    await db_session.commit()
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.get(
+        "/api/v1/workspaces",
+        headers=headers,
+        params={"search": "Engineering"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 1
+    assert len(data["items"]) == 1
+    assert data["items"][0]["name"] == "Engineering"
+    assert data["items"][0]["owner_id"] == str(owner.id)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"offset": -1},
+        {"limit": 0},
+        {"limit": 101},
+        {"sort_by": "owner_id"},
+        {"sort_order": "invalid"},
+        {"search": "a" * 256},
+    ],
+)
+async def test_list_workspaces_rejects_invalid_query_params(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    params: dict[str, str],
+) -> None:
+    owner = await create_user(db_session)
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.get(
+        "/api/v1/workspaces",
+        headers=headers,
+        params=params,
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Invalid request"
+
+
+async def test_update_workspace_duplicate_name_returns_409(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(db_session)
+
+    first = Workspace(name="Engineering", owner_id=owner.id)
+    second = Workspace(name="Marketing", owner_id=owner.id)
+
+    db_session.add_all([first, second])
+    await db_session.commit()
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.patch(
+        f"/api/v1/workspaces/{second.id}",
+        headers=headers,
+        json={"name": "Engineering"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "A workspace with this name already exists"}
+
+    await db_session.refresh(first)
+    await db_session.refresh(second)
+
+    assert first.name == "Engineering"
+    assert second.name == "Marketing"

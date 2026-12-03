@@ -1,7 +1,7 @@
 import uuid
 from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -348,7 +348,7 @@ async def test_get_workspace_not_found() -> None:
 async def test_get_documents_success(
     workspace: MagicMock,
     offset: int,
-    sort_order: str,
+    sort_order: Literal["asc", "desc"],
 ) -> None:
     session = MagicMock()
 
@@ -359,6 +359,7 @@ async def test_get_documents_success(
 
     documents_result = MagicMock()
     documents_result.all.return_value = documents
+
     session.execute = AsyncMock(return_value=workspace_result)
     session.scalar = AsyncMock(return_value=3)
     session.scalars = AsyncMock(return_value=documents_result)
@@ -375,6 +376,7 @@ async def test_get_documents_success(
     assert total == 3
     session.execute.assert_awaited_once()
     session.scalar.assert_awaited_once()
+
     if offset == 0:
         assert found == documents
         session.scalars.assert_awaited_once()

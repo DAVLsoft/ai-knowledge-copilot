@@ -551,6 +551,253 @@ async def test_document_filters_and_sort_apply_before_pagination(
         assert response.status_code == 422
 
 
+async def test_list_documents_filtering_pagination_and_sorting(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+
+    documents = [
+        Document(
+            workspace_id=workspace.id,
+            filename="Alpha.txt",
+            file_path="documents/alpha.txt",
+            status=DocumentStatus.PENDING,
+        ),
+        Document(
+            workspace_id=workspace.id,
+            filename="Alpine.pdf",
+            file_path="documents/alpine.pdf",
+            status=DocumentStatus.PROCESSED,
+        ),
+        Document(
+            workspace_id=workspace.id,
+            filename="Beta.docx",
+            file_path="documents/beta.docx",
+            status=DocumentStatus.FAILED,
+        ),
+        Document(
+            workspace_id=workspace.id,
+            filename="Gamma.md",
+            file_path="documents/gamma.md",
+            status=DocumentStatus.PROCESSED,
+        ),
+        Document(
+            workspace_id=workspace.id,
+            filename="Report.txt",
+            file_path="documents/report.txt",
+            status=DocumentStatus.FAILED,
+        ),
+    ]
+
+    db_session.add_all(documents)
+    await db_session.commit()
+
+    login = await client.post(
+        "/api/v1/login",
+        data={"username": user.email, "password": PASSWORD},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    url = f"/api/v1/workspaces/{workspace.id}/documents"
+
+    response = await client.get(url, headers=headers, params={"search": "Al"})
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 2
+    assert data["limit"] == 50
+    assert data["offset"] == 0
+    assert {item["filename"] for item in data["items"]} == {
+        "Alpha.txt",
+        "Alpine.pdf",
+    }
+
+    response = await client.get(
+        url,
+        headers=headers,
+        params={"status": "failed"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 2
+    assert {item["filename"] for item in data["items"]} == {
+        "Beta.docx",
+        "Report.txt",
+    }
+
+    response = await client.get(
+        url,
+        headers=headers,
+        params={"format": "txt"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 2
+    assert {item["filename"] for item in data["items"]} == {
+        "Alpha.txt",
+        "Report.txt",
+    }
+
+    response = await client.get(
+        url,
+        headers=headers,
+        params={"search": "Al", "format": "pdf"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 1
+    assert len(data["items"]) == 1
+    assert data["items"][0]["filename"] == "Alpine.pdf"
+
+    response = await client.get(
+        url,
+        headers=headers,
+        params={
+            "sort_by": "filename",
+            "sort_order": "asc",
+            "offset": 0,
+            "limit": 2,
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 5
+    assert data["limit"] == 2
+    assert data["offset"] == 0
+
+    assert [item["filename"] for item in data["items"]] == [
+        "Alpha.txt",
+        "Alpine.pdf",
+    ]
+
+    response = await client.get(
+        url,
+        headers=headers,
+        params={
+            "sort_by": "filename",
+            "sort_order": "asc",
+            "offset": 2,
+            "limit": 2,
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 5
+    assert [item["filename"] for item in data["items"]] == [
+        "Beta.docx",
+        "Gamma.md",
+    ]
+
+    response = await client.get(
+        url,
+        headers=headers,
+        params={
+            "sort_by": "filename",
+            "sort_order": "desc",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["total"] == 5
+    assert data["limit"] == 50
+    assert data["offset"] == 0
+    assert [item["filename"] for item in data["items"]] == [
+        "Report.txt",
+        "Gamma.md",
+        "Beta.docx",
+        "Alpine.pdf",
+        "Alpha.txt",
+    ]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"offset": -1},
+        {"limit": 0},
+        {"limit": 101},
+        {"status": "unknown"},
+        {"format": "exe"},
+        {"sort_by": "invalid"},
+        {"sort_order": "invalid"},
+    ],
+)
+async def test_list_documents_rejects_invalid_query_params(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    params: dict[str, Any],
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+
+    login = await client.post(
+        "/api/v1/login",
+        data={"username": user.email, "password": PASSWORD},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    response = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/documents",
+        headers=headers,
+        params=params,
+    )
+
+    assert response.status_code == 422
+
+
+async def test_list_documents_respects_workspace_ownership(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(db_session)
+    other = await create_user(
+        db_session,
+        email="other@example.com",
+        username="other",
+    )
+
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+
+    document = Document(
+        workspace_id=workspace.id,
+        filename="private.txt",
+        file_path="documents/private.txt",
+        status=DocumentStatus.PROCESSED,
+    )
+
+    db_session.add(document)
+    await db_session.commit()
+
+    login = await client.post(
+        "/api/v1/login",
+        data={"username": other.email, "password": PASSWORD},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    response = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/documents",
+        headers=headers,
+        params={"search": "private", "status": "processed"},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Workspace not found"}
+
+
 async def test_list_documents_database_error(
     client: AsyncClient,
     db_session: AsyncSession,
