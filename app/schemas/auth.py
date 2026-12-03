@@ -37,14 +37,9 @@ class RegisterRequest(BaseModel):
 
 class TokenRead(BaseModel):
     access_token: str
-    refresh_token: str
     token_type: Literal["bearer"] = "bearer"  # noqa: S105 -- OAuth scheme, not a secret.
     expires_in: int = Field(gt=0)
 
 
 class LoginRead(TokenRead):
     user: UserRead
-
-
-class RefreshRequest(BaseModel):
-    refresh_token: str = Field(min_length=1)
