@@ -57,3 +57,14 @@ def test_custom_refresh_cookie_max_age_overrides_default() -> None:
     )
 
     assert settings.refresh_cookie_max_age == 3600
+
+
+def test_cors_wildcard_origin_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="explicit origins"):
+        build_settings(backend_cors_origins=["*"])
+
+
+def test_cors_explicit_origins_are_valid() -> None:
+    settings = build_settings(backend_cors_origins=["https://app.example.com"])
+
+    assert settings.backend_cors_origins == ["https://app.example.com"]
