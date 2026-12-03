@@ -16,6 +16,8 @@ async def list_workspaces(
     search: str | None = None,
     offset: int = 0,
     limit: int = 50,
+    sort_by: str = "created_at",
+    sort_order: str = "asc",
 ) -> tuple[Sequence[Workspace], int]:
     query = select(Workspace).where(Workspace.owner_id == owner_id)
 
@@ -27,8 +29,17 @@ async def list_workspaces(
     if offset >= total:
         return [], total
 
+    columns = {
+        "name": Workspace.name,
+        "created_at": Workspace.created_at,
+        "updated_at": Workspace.updated_at,
+    }
+
+    column = columns[sort_by]
+    ordering = column.desc() if sort_order == "desc" else column.asc()
+
     result = await session.scalars(
-        query.order_by(Workspace.created_at, Workspace.id).offset(offset).limit(limit)
+        query.order_by(ordering, Workspace.id).offset(offset).limit(limit)
     )
 
     return result.all(), total

@@ -234,6 +234,8 @@ async def get_documents(
     limit: int = 50,
     document_status: DocumentStatus | None = None,
     file_format: str | None = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
 ) -> tuple[Sequence[Document], int]:
     await get_workspace(session, workspace_id, user_id)
 
@@ -253,8 +255,17 @@ async def get_documents(
     if offset >= total:
         return [], total
 
+    columns = {
+        "filename": Document.filename,
+        "status": Document.status,
+        "created_at": Document.created_at,
+        "updated_at": Document.updated_at,
+    }
+    column = columns[sort_by]
+    ordering = column.desc() if sort_order == "desc" else column.asc()
+
     result = await session.scalars(
-        query.order_by(Document.created_at.desc(), Document.id).offset(offset).limit(limit)
+        query.order_by(ordering, Document.id).offset(offset).limit(limit)
     )
 
     return result.all(), total

@@ -70,6 +70,8 @@ async def list_documents(
         limit=params.limit,
         document_status=params.status,
         file_format=params.format,
+        sort_by=params.sort_by,
+        sort_order=params.sort_order,
     )
     return DocumentListResponse(
         items=[DocumentRead.model_validate(item) for item in items],

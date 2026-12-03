@@ -25,3 +25,5 @@ class DocumentListParams(BaseModel):
     search: str | None = Field(default=None, max_length=255)
     status: DocumentStatus | None = None
     format: Literal["pdf", "docx", "txt", "md"] | None = None
+    sort_by: Literal["filename", "status", "created_at", "updated_at"] = "created_at"
+    sort_order: Literal["asc", "desc"] = "desc"

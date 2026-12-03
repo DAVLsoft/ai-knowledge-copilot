@@ -15,6 +15,7 @@ from app.schemas.workspace import (
     ChatRequest,
     WorkspaceChatMessageRead,
     WorkspaceCreate,
+    WorkspaceListParams,
     WorkspaceRead,
 )
 from app.services import chat_history as chat_history_service
@@ -32,23 +33,23 @@ router = APIRouter(
 async def workspace_list(
     session: SessionDep,
     user: CurrentUser,
-    search: Annotated[str | None, Query(max_length=255)] = None,
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    params: Annotated[WorkspaceListParams, Query()],
 ) -> WorkspaceListResponse:
     """List workspaces owned by the authenticated user."""
     items, total = await workspace_service.list_workspaces(
         session=session,
         owner_id=user.id,
-        search=search,
-        offset=offset,
-        limit=limit,
+        search=params.search,
+        offset=params.offset,
+        limit=params.limit,
+        sort_by=params.sort_by,
+        sort_order=params.sort_order,
     )
     return WorkspaceListResponse(
         items=[WorkspaceRead.model_validate(item) for item in items],
         total=total,
-        limit=limit,
-        offset=offset,
+        limit=params.limit,
+        offset=params.offset,
     )
 
 
