@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,17 +10,39 @@ from app.models.workspace import Workspace
 
 
 async def list_workspaces(
-    session: AsyncSession, *, owner_id: UUID, offset: int = 0, limit: int = 50
-) -> Sequence[Workspace]:
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    search: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+    sort_by: str = "created_at",
+    sort_order: str = "asc",
+) -> tuple[Sequence[Workspace], int]:
+    query = select(Workspace).where(Workspace.owner_id == owner_id)
+
+    term = (search or "").strip()
+    if term:
+        query = query.where(Workspace.name.icontains(term, autoescape=True))
+
+    total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    if offset >= total:
+        return [], total
+
+    columns = {
+        "name": Workspace.name,
+        "created_at": Workspace.created_at,
+        "updated_at": Workspace.updated_at,
+    }
+
+    column = columns[sort_by]
+    ordering = column.desc() if sort_order == "desc" else column.asc()
+
     result = await session.scalars(
-        select(Workspace)
-        .where(Workspace.owner_id == owner_id)
-        .order_by(Workspace.created_at, Workspace.id)
-        .offset(offset)
-        .limit(limit)
+        query.order_by(ordering, Workspace.id).offset(offset).limit(limit)
     )
 
-    return result.all()
+    return result.all(), total
 
 
 async def create_workspace(session: AsyncSession, *, name: str, owner_id: UUID) -> Workspace:

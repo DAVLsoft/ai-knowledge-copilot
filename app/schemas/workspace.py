@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.models.chat_message import ChatMessageRole
 from app.services.ai import SourceCitation
@@ -36,3 +36,11 @@ class WorkspaceChatMessageRead(BaseModel):
     content: str
     sources: list[SourceCitation]
     created_at: datetime
+
+
+class WorkspaceListParams(BaseModel):
+    limit: int = Field(default=50, ge=1, le=100)
+    offset: int = Field(default=0, ge=0)
+    search: str | None = Field(default=None, max_length=255)
+    sort_by: Literal["name", "created_at", "updated_at"] = "created_at"
+    sort_order: Literal["asc", "desc"] = "asc"

@@ -2,11 +2,12 @@ import asyncio
 import logging
 import tempfile
 import uuid
+from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 
 from fastapi import UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
@@ -228,16 +229,46 @@ async def get_documents(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
-) -> list[Document]:
+    search: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+    document_status: DocumentStatus | None = None,
+    file_format: str | None = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
+) -> tuple[Sequence[Document], int]:
     await get_workspace(session, workspace_id, user_id)
 
-    result = await session.execute(
-        select(Document)
-        .where(Document.workspace_id == workspace_id)
-        .order_by(Document.created_at.desc())
+    query = select(Document).where(Document.workspace_id == workspace_id)
+
+    term = (search or "").strip()
+    if term:
+        query = query.where(Document.filename.icontains(term, autoescape=True))
+
+    if document_status is not None:
+        query = query.where(Document.status == document_status)
+
+    if file_format is not None:
+        query = query.where(Document.filename.iendswith(f".{file_format}"))
+
+    total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    if offset >= total:
+        return [], total
+
+    columns = {
+        "filename": Document.filename,
+        "status": Document.status,
+        "created_at": Document.created_at,
+        "updated_at": Document.updated_at,
+    }
+    column = columns[sort_by]
+    ordering = column.desc() if sort_order == "desc" else column.asc()
+
+    result = await session.scalars(
+        query.order_by(ordering, Document.id).offset(offset).limit(limit)
     )
 
-    return list(result.scalars().all())
+    return result.all(), total
 
 
 async def delete_document(

@@ -340,8 +340,15 @@ async def test_get_workspace_not_found() -> None:
     session.execute.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    ("offset", "sort_order"),
+    [(0, "asc"), (0, "desc"), (2**63, "asc")],
+    ids=["ascending", "descending", "past-end"],
+)
 async def test_get_documents_success(
     workspace: MagicMock,
+    offset: int,
+    sort_order: str,
 ) -> None:
     session = MagicMock()
 
@@ -351,18 +358,31 @@ async def test_get_documents_success(
     documents = [MagicMock(spec=Document), MagicMock(spec=Document)]
 
     documents_result = MagicMock()
-    documents_result.scalars.return_value.all.return_value = documents
+    documents_result.all.return_value = documents
+    session.execute = AsyncMock(return_value=workspace_result)
+    session.scalar = AsyncMock(return_value=3)
+    session.scalars = AsyncMock(return_value=documents_result)
 
-    session.execute = AsyncMock(side_effect=[workspace_result, documents_result])
-
-    found = await document_service.get_documents(
+    found, total = await document_service.get_documents(
         session=cast(AsyncSession, session),
         workspace_id=workspace.id,
         user_id=uuid.uuid4(),
+        offset=offset,
+        sort_by="filename",
+        sort_order=sort_order,
     )
 
-    assert found == documents
-    assert session.execute.await_count == 2
+    assert total == 3
+    session.execute.assert_awaited_once()
+    session.scalar.assert_awaited_once()
+    if offset == 0:
+        assert found == documents
+        session.scalars.assert_awaited_once()
+        statement = session.scalars.await_args.args[0]
+        assert f"ORDER BY documents.filename {sort_order.upper()}, documents.id" in str(statement)
+    else:
+        assert found == []
+        session.scalars.assert_not_awaited()
 
 
 async def test_delete_document_removes_database_record_and_file(
