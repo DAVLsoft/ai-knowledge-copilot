@@ -93,13 +93,26 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(Exception, handle_unexpected_error)
 
 
-def documented_errors(*statuses: HTTPStatus) -> dict[int | str, dict[str, object]]:
+def documented_errors(
+    *statuses: HTTPStatus,
+    include_bearer_challenge: bool = True,
+) -> dict[int | str, dict[str, object]]:
     responses: dict[int | str, dict[str, object]] = {}
+
     for status in statuses:
-        response: dict[str, object] = {"description": status.phrase, "model": ErrorResponse}
-        if status == HTTPStatus.UNAUTHORIZED:
+        response: dict[str, object] = {
+            "description": status.phrase,
+            "model": ErrorResponse,
+        }
+
+        if status == HTTPStatus.UNAUTHORIZED and include_bearer_challenge:
             response["headers"] = {
-                "WWW-Authenticate": {"schema": {"type": "string"}, "example": "Bearer"}
+                "WWW-Authenticate": {
+                    "schema": {"type": "string"},
+                    "example": "Bearer",
+                }
             }
+
         responses[status] = response
+
     return responses

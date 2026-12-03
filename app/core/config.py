@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     jwt_access_token_expire_minutes: int = Field(default=30, gt=0)
     jwt_refresh_token_expire_days: int = Field(default=7, gt=0)
 
+    auth_refresh_cookie_secure: bool = True
+    auth_refresh_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    auth_refresh_cookie_path: str = "/api/v1"
+    auth_refresh_cookie_max_age: int | None = Field(default=None, gt=0)
+
     auth_rate_limit_window_seconds: int = Field(default=60, gt=0)
     auth_login_rate_limit: int = Field(default=5, gt=0)
     auth_register_rate_limit: int = Field(default=3, gt=0)
@@ -32,6 +37,30 @@ class Settings(BaseSettings):
         if len(value.get_secret_value().encode("utf-8")) < 32:
             raise ValueError("JWT_SECRET_KEY must contain at least 32 bytes")
         return value
+
+    @model_validator(mode="after")
+    def validate_refresh_cookie_settings(self) -> "Settings":
+        if self.auth_refresh_cookie_samesite == "none" and not self.auth_refresh_cookie_secure:
+            raise ValueError("SameSite=None requires Secure=True")
+
+        if self.environment == "production" and not self.auth_refresh_cookie_secure:
+            raise ValueError("Refresh cookie Secure must be enabled in production")
+
+        return self
+
+    @model_validator(mode="after")
+    def validate_cors_origins(self) -> "Settings":
+        if "*" in self.backend_cors_origins:
+            raise ValueError("BACKEND_CORS_ORIGINS must list explicit origins, not '*'")
+
+        return self
+
+    @property
+    def refresh_cookie_max_age(self) -> int:
+        if self.auth_refresh_cookie_max_age is not None:
+            return self.auth_refresh_cookie_max_age
+
+        return self.jwt_refresh_token_expire_days * 24 * 60 * 60
 
     postgres_host: str = "localhost"
     postgres_port: int = 5432

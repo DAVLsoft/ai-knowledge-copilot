@@ -1,22 +1,30 @@
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, Request, status
+from fastapi import APIRouter, Depends, Form, Request, Response, status
+from fastapi.security import APIKeyCookie
 
-from app.api.deps import CurrentAuth, CurrentUser, SessionDep
+from app.api.deps import CurrentUser, SessionDep
 from app.core.config import settings
+from app.core.errors import UnauthorizedError
 from app.exception_handlers import documented_errors
 from app.models.user import User
-from app.schemas.auth import LoginRead, RefreshRequest, RegisterRequest, TokenRead
+from app.schemas.auth import LoginRead, RegisterRequest, TokenRead
 from app.schemas.user import UserRead
 from app.services.auth import (
     authenticate_user,
     create_auth_session,
     refresh_auth_session,
     register_user,
-    revoke_auth_session,
+    revoke_auth_session_by_refresh_token,
 )
 from app.services.rate_limit import enforce_rate_limit
+
+refresh_cookie_scheme = APIKeyCookie(
+    name="refresh_token",
+    scheme_name="RefreshTokenCookie",
+    auto_error=False,
+)
 
 
 class LoginForm:
@@ -30,6 +38,28 @@ class LoginForm:
 
 
 router = APIRouter(tags=["auth"], responses=documented_errors(HTTPStatus.UNPROCESSABLE_ENTITY))
+
+
+def set_refresh_cookie(response: Response, refresh_token: str) -> None:
+    response.set_cookie(
+        key="refresh_token",
+        value=refresh_token,
+        httponly=True,
+        secure=settings.auth_refresh_cookie_secure,
+        samesite=settings.auth_refresh_cookie_samesite,
+        path=settings.auth_refresh_cookie_path,
+        max_age=settings.refresh_cookie_max_age,
+    )
+
+
+def clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key="refresh_token",
+        path=settings.auth_refresh_cookie_path,
+        secure=settings.auth_refresh_cookie_secure,
+        httponly=True,
+        samesite=settings.auth_refresh_cookie_samesite,
+    )
 
 
 @router.post(
@@ -72,6 +102,7 @@ async def login(
     form_data: Annotated[LoginForm, Depends()],
     session: SessionDep,
     request: Request,
+    response: Response,
 ) -> LoginRead:
     client_ip = request.client.host if request.client else "unknown"
 
@@ -90,9 +121,10 @@ async def login(
 
     token_pair = await create_auth_session(session, user)
 
+    set_refresh_cookie(response, token_pair.refresh_token)
+
     return LoginRead(
         access_token=token_pair.access_token,
-        refresh_token=token_pair.refresh_token,
         expires_in=token_pair.expires_in,
         user=UserRead.model_validate(user),
     )
@@ -101,20 +133,34 @@ async def login(
 @router.post(
     "/refresh",
     response_model=TokenRead,  # noqa: FAST001 -- Keep explicit API response contract.
-    responses=documented_errors(HTTPStatus.UNAUTHORIZED),
+    responses=documented_errors(
+        HTTPStatus.UNAUTHORIZED,
+        include_bearer_challenge=False,
+    ),
 )
 async def refresh(
-    data: RefreshRequest,
+    refresh_token: Annotated[
+        str | None,
+        Depends(refresh_cookie_scheme),
+    ],
+    response: Response,
     session: SessionDep,
 ) -> TokenRead:
+    if not refresh_token:
+        raise UnauthorizedError(
+            "Refresh token is missing",
+            include_bearer_challenge=False,
+        )
+
     token_pair = await refresh_auth_session(
         session=session,
-        refresh_token=data.refresh_token,
+        refresh_token=refresh_token,
     )
+
+    set_refresh_cookie(response, token_pair.refresh_token)
 
     return TokenRead(
         access_token=token_pair.access_token,
-        refresh_token=token_pair.refresh_token,
         expires_in=token_pair.expires_in,
     )
 
@@ -122,17 +168,31 @@ async def refresh(
 @router.post(
     "/logout",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=documented_errors(HTTPStatus.UNAUTHORIZED),
+    responses=documented_errors(
+        HTTPStatus.UNAUTHORIZED,
+        include_bearer_challenge=False,
+    ),
 )
 async def logout(
-    auth: CurrentAuth,
+    refresh_token: Annotated[
+        str | None,
+        Depends(refresh_cookie_scheme),
+    ],
     session: SessionDep,
+    response: Response,
 ) -> None:
-    await revoke_auth_session(
+    if not refresh_token:
+        raise UnauthorizedError(
+            "Refresh token is missing",
+            include_bearer_challenge=False,
+        )
+
+    await revoke_auth_session_by_refresh_token(
         session=session,
-        user_id=auth.user.id,
-        session_id=auth.session_id,
+        refresh_token=refresh_token,
     )
+
+    clear_refresh_cookie(response)
 
 
 @router.get(

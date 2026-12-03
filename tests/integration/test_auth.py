@@ -26,6 +26,7 @@ from app.services.auth import (
     create_auth_session,
     refresh_auth_session,
     revoke_auth_session,
+    revoke_auth_session_by_refresh_token,
 )
 from tests.integration.factories import PASSWORD, create_user
 
@@ -149,8 +150,24 @@ async def test_login_returns_working_token(
 
     assert body["token_type"] == "bearer"  # noqa: S105 -- OAuth token type.
     assert body["access_token"]
-    assert body["refresh_token"]
+    assert "refresh_token" not in body
     assert body["expires_in"] == settings.jwt_access_token_expire_minutes * 60
+
+    refresh_token = response.cookies.get("refresh_token")
+    assert refresh_token
+
+    set_cookie_headers = response.headers.get_list("set-cookie")
+    refresh_cookie_header = next(
+        header for header in set_cookie_headers if header.startswith("refresh_token=")
+    )
+
+    assert "httponly" in refresh_cookie_header.lower()
+    assert f"max-age={settings.refresh_cookie_max_age}" in refresh_cookie_header.lower()
+    assert f"path={settings.auth_refresh_cookie_path}" in refresh_cookie_header.lower()
+    assert f"samesite={settings.auth_refresh_cookie_samesite}" in refresh_cookie_header.lower()
+
+    if settings.auth_refresh_cookie_secure:
+        assert "secure" in refresh_cookie_header.lower()
 
     payload = decode_access_token(body["access_token"])
 
@@ -165,7 +182,7 @@ async def test_login_returns_working_token(
     )
     refresh_session = result.scalar_one()
 
-    assert refresh_session.token_hash == hash_refresh_token(body["refresh_token"])
+    assert refresh_session.token_hash == hash_refresh_token(refresh_token)
     assert refresh_session.consumed_at is None
     assert refresh_session.revoked_at is None
     assert refresh_session.expires_at is not None
@@ -228,22 +245,23 @@ async def test_refresh_rotates_tokens(
     assert login_response.status_code == 200
 
     old_tokens = login_response.json()
-    old_refresh_token = old_tokens["refresh_token"]
+    old_refresh_token = login_response.cookies.get("refresh_token")
+    assert old_refresh_token
+    assert "refresh_token" not in old_tokens
 
     old_payload = decode_access_token(old_tokens["access_token"])
 
-    refresh_response = await client.post(
-        "/api/v1/refresh",
-        json={"refresh_token": old_refresh_token},
-    )
+    refresh_response = await client.post("/api/v1/refresh")
 
     assert refresh_response.status_code == 200
 
     new_tokens = refresh_response.json()
+    new_refresh_token = refresh_response.cookies.get("refresh_token")
 
     assert new_tokens["access_token"]
-    assert new_tokens["refresh_token"]
-    assert new_tokens["refresh_token"] != old_refresh_token
+    assert new_refresh_token
+    assert new_refresh_token != old_refresh_token
+    assert "refresh_token" not in new_tokens
     assert new_tokens["token_type"] == "bearer"  # noqa: S105 -- OAuth token type.
     assert new_tokens["expires_in"] == old_tokens["expires_in"]
 
@@ -270,7 +288,7 @@ async def test_refresh_rotates_tokens(
 
     assert new_session.session_id == old_session.session_id
     assert new_session.user_id == user.id
-    assert new_session.token_hash == hash_refresh_token(new_tokens["refresh_token"])
+    assert new_session.token_hash == hash_refresh_token(new_refresh_token)
     assert new_session.consumed_at is None
     assert new_session.revoked_at is None
 
@@ -288,21 +306,23 @@ async def test_reusing_old_refresh_token_revokes_session(
 
     assert login_response.status_code == 200
 
-    old_refresh_token = login_response.json()["refresh_token"]
+    old_refresh_token = login_response.cookies.get("refresh_token")
+    assert old_refresh_token
 
-    first_refresh = await client.post(
-        "/api/v1/refresh",
-        json={"refresh_token": old_refresh_token},
-    )
+    first_refresh = await client.post("/api/v1/refresh")
 
     assert first_refresh.status_code == 200
 
-    new_refresh_token = first_refresh.json()["refresh_token"]
+    new_refresh_token = first_refresh.cookies.get("refresh_token")
+    assert new_refresh_token
+    assert new_refresh_token != old_refresh_token
 
     reuse_response = await client.post(
         "/api/v1/refresh",
-        json={"refresh_token": old_refresh_token},
+        headers={"Cookie": f"refresh_token={old_refresh_token}"},
     )
+
+    assert reuse_response.request.headers["cookie"] == (f"refresh_token={old_refresh_token}")
 
     assert reuse_response.status_code == 401
     assert reuse_response.json()["detail"] == "Refresh token reuse detected"
@@ -316,15 +336,33 @@ async def test_reusing_old_refresh_token_revokes_session(
 
     assert len(sessions) == 2
 
-    for refresh_session in sessions:
-        assert refresh_session.revoked_at is not None
+    old_session = next(
+        session
+        for session in sessions
+        if session.token_hash == hash_refresh_token(old_refresh_token)
+    )
+    new_session = next(
+        session
+        for session in sessions
+        if session.token_hash == hash_refresh_token(new_refresh_token)
+    )
 
-    assert sessions[0].consumed_at is not None
-    assert sessions[1].consumed_at is None
+    assert old_session.revoked_at is not None
+    assert old_session.consumed_at is not None
+
+    assert new_session.revoked_at is not None
+    assert new_session.consumed_at is None
+
+    client.cookies.set(
+        "refresh_token",
+        new_refresh_token,
+        domain="test",
+        path=settings.auth_refresh_cookie_path,
+    )
 
     revoked_token_response = await client.post(
         "/api/v1/refresh",
-        json={"refresh_token": new_refresh_token},
+        headers={"Cookie": f"refresh_token={new_refresh_token}"},
     )
 
     assert revoked_token_response.status_code == 401
@@ -346,17 +384,35 @@ async def test_logout_revokes_session_and_invalidates_tokens(
 
     tokens = login_response.json()
     access_token = tokens["access_token"]
-    refresh_token = tokens["refresh_token"]
+    refresh_token = login_response.cookies.get("refresh_token")
+    assert refresh_token
 
     payload = decode_access_token(access_token)
 
     logout_response = await client.post(
         "/api/v1/logout",
-        headers={"Authorization": f"Bearer {access_token}"},
+        headers={"Cookie": f"refresh_token={refresh_token}"},
     )
 
     assert logout_response.status_code == 204
     assert logout_response.content == b""
+    assert "authorization" not in logout_response.request.headers
+    assert logout_response.request.headers["cookie"] == (f"refresh_token={refresh_token}")
+
+    set_cookie_headers = logout_response.headers.get_list("set-cookie")
+    deletion_cookie = next(
+        header for header in set_cookie_headers if header.startswith("refresh_token=")
+    )
+
+    assert "max-age=0" in deletion_cookie.lower()
+    assert "httponly" in deletion_cookie.lower()
+    assert f"path={settings.auth_refresh_cookie_path}" in deletion_cookie.lower()
+    assert f"samesite={settings.auth_refresh_cookie_samesite}" in deletion_cookie.lower()
+
+    if settings.auth_refresh_cookie_secure:
+        assert "secure" in deletion_cookie.lower()
+
+    assert client.cookies.get("refresh_token") is None
 
     result = await db_session.execute(
         select(RefreshSession).where(
@@ -364,9 +420,10 @@ async def test_logout_revokes_session_and_invalidates_tokens(
             RefreshSession.session_id == payload.session_id,
         )
     )
-    refresh_session = result.scalar_one()
+    refresh_sessions = list(result.scalars().all())
 
-    assert refresh_session.revoked_at is not None
+    assert refresh_sessions
+    assert all(session.revoked_at is not None for session in refresh_sessions)
 
     me_response = await client.get(
         "/api/v1/auth/me",
@@ -377,7 +434,7 @@ async def test_logout_revokes_session_and_invalidates_tokens(
 
     refresh_response = await client.post(
         "/api/v1/refresh",
-        json={"refresh_token": refresh_token},
+        headers={"Cookie": f"refresh_token={refresh_token}"},
     )
 
     assert refresh_response.status_code == 401
@@ -411,10 +468,9 @@ async def test_refresh_and_logout_concurrently_revoke_all_tokens(
 
         async def logout() -> None:
             async with AsyncSession(engine, expire_on_commit=False) as session:
-                await revoke_auth_session(
+                await revoke_auth_session_by_refresh_token(
                     session,
-                    user.id,
-                    session_id,
+                    tokens.refresh_token,
                 )
 
         refresh_result, _ = await asyncio.gather(
@@ -465,7 +521,6 @@ async def test_login_and_register_rate_limits_are_enforced_independently(
     assert blocked.status_code == 429
     assert blocked.json() == too_many
 
-    # Exhausting the login limit must not affect registration.
     for index in range(3):
         response = await client.post(
             "/api/v1/register",
@@ -501,7 +556,10 @@ async def test_refresh_rejects_unknown_and_expired_tokens(
         )
         await db_session.commit()
 
-    response = await client.post("/api/v1/refresh", json={"refresh_token": refresh_token})
+    response = await client.post(
+        "/api/v1/refresh",
+        headers={"Cookie": f"refresh_token={refresh_token}"},
+    )
 
     assert response.status_code == 401
     assert (
@@ -511,6 +569,28 @@ async def test_refresh_rejects_unknown_and_expired_tokens(
             "expired": "Refresh token has expired",
         }[case]
     )
+
+
+async def test_refresh_rejects_missing_cookie(
+    client: AsyncClient,
+) -> None:
+    response = await client.post("/api/v1/refresh")
+
+    assert response.status_code == 401
+    assert "www-authenticate" not in response.headers
+    assert response.json()["detail"] == "Refresh token is missing"
+
+
+async def test_refresh_rejects_invalid_cookie(
+    client: AsyncClient,
+) -> None:
+    response = await client.post(
+        "/api/v1/refresh",
+        headers={"Cookie": "refresh_token=invalid-token"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid refresh token"
 
 
 @pytest.mark.parametrize("operation", ["create", "refresh", "revoke"])
@@ -539,3 +619,25 @@ async def test_session_operations_rollback_and_reraise_on_commit_failure(
         await run_operation()
 
     rollback.assert_awaited_once()
+
+
+async def test_logout_rejects_missing_cookie(
+    client: AsyncClient,
+) -> None:
+    response = await client.post("/api/v1/logout")
+
+    assert response.status_code == 401
+    assert "www-authenticate" not in response.headers
+    assert response.json()["detail"] == "Refresh token is missing"
+
+
+async def test_logout_rejects_invalid_cookie(
+    client: AsyncClient,
+) -> None:
+    response = await client.post(
+        "/api/v1/logout",
+        headers={"Cookie": "refresh_token=invalid-token"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid refresh token"

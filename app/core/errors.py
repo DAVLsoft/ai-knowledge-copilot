@@ -12,11 +12,18 @@ class BadRequestError(AppError):
 
 
 class UnauthorizedError(AppError, HTTPException):
-    def __init__(self, message: str) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        include_bearer_challenge: bool = True,
+    ) -> None:
+        headers = {"WWW-Authenticate": "Bearer"} if include_bearer_challenge else None
+
         super().__init__(
             status_code=HTTPStatus.UNAUTHORIZED,
             detail=message,
-            headers={"WWW-Authenticate": "Bearer"},
+            headers=headers,
         )
 
 

@@ -1,0 +1,70 @@
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import Settings
+
+
+def build_settings(**overrides: object) -> Settings:
+    config: dict[str, Any] = {
+        "jwt_secret_key": "x" * 32,
+        "postgres_user": "test",
+        "postgres_password": "test",
+        "postgres_db": "test",
+    }
+    config.update(overrides)
+
+    return Settings(_env_file=None, **config)
+
+
+def test_production_requires_secure_refresh_cookie() -> None:
+    with pytest.raises(ValidationError, match="Secure must be enabled"):
+        build_settings(
+            environment="production",
+            auth_refresh_cookie_secure=False,
+        )
+
+
+def test_samesite_none_requires_secure_cookie() -> None:
+    with pytest.raises(ValidationError, match="SameSite=None requires Secure=True"):
+        build_settings(
+            auth_refresh_cookie_samesite="none",
+            auth_refresh_cookie_secure=False,
+        )
+
+
+def test_samesite_none_with_secure_cookie_is_valid() -> None:
+    settings = build_settings(
+        auth_refresh_cookie_samesite="none",
+        auth_refresh_cookie_secure=True,
+    )
+
+    assert settings.auth_refresh_cookie_samesite == "none"
+    assert settings.auth_refresh_cookie_secure is True
+
+
+def test_refresh_cookie_max_age_defaults_to_refresh_token_expiration() -> None:
+    settings = build_settings(jwt_refresh_token_expire_days=3)
+
+    assert settings.refresh_cookie_max_age == 3 * 24 * 60 * 60
+
+
+def test_custom_refresh_cookie_max_age_overrides_default() -> None:
+    settings = build_settings(
+        jwt_refresh_token_expire_days=7,
+        auth_refresh_cookie_max_age=3600,
+    )
+
+    assert settings.refresh_cookie_max_age == 3600
+
+
+def test_cors_wildcard_origin_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="explicit origins"):
+        build_settings(backend_cors_origins=["*"])
+
+
+def test_cors_explicit_origins_are_valid() -> None:
+    settings = build_settings(backend_cors_origins=["https://app.example.com"])
+
+    assert settings.backend_cors_origins == ["https://app.example.com"]
