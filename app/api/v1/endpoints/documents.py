@@ -59,6 +59,7 @@ async def list_documents(
     workspace_id: uuid.UUID,
     session: SessionDep,
     current_user: CurrentUser,
+    search: Annotated[str | None, Query(max_length=255)] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> DocumentListResponse:
@@ -66,6 +67,7 @@ async def list_documents(
         session=session,
         workspace_id=workspace_id,
         user_id=current_user.id,
+        search=search,
         offset=offset,
         limit=limit,
     )

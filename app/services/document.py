@@ -229,12 +229,18 @@ async def get_documents(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
+    search: str | None = None,
     offset: int = 0,
     limit: int = 50,
 ) -> tuple[Sequence[Document], int]:
     await get_workspace(session, workspace_id, user_id)
 
     query = select(Document).where(Document.workspace_id == workspace_id)
+
+    term = (search or "").strip()
+    if term:
+        query = query.where(Document.filename.icontains(term, autoescape=True))
+
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
     if offset >= total:
         return [], total

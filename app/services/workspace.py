@@ -10,9 +10,18 @@ from app.models.workspace import Workspace
 
 
 async def list_workspaces(
-    session: AsyncSession, *, owner_id: UUID, offset: int = 0, limit: int = 50
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    search: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
 ) -> tuple[Sequence[Workspace], int]:
     query = select(Workspace).where(Workspace.owner_id == owner_id)
+
+    term = (search or "").strip()
+    if term:
+        query = query.where(Workspace.name.icontains(term, autoescape=True))
 
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
     if offset >= total:
