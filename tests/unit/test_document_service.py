@@ -340,7 +340,6 @@ async def test_get_workspace_not_found() -> None:
     session.execute.assert_awaited_once()
 
 
-
 @pytest.mark.parametrize(
     ("offset", "sort_order"),
     [(0, "asc"), (0, "desc"), (2**63, "asc")],
@@ -382,10 +381,7 @@ async def test_get_documents_success(
         assert found == documents
         session.scalars.assert_awaited_once()
         statement = session.scalars.await_args.args[0]
-        assert (
-            f"ORDER BY documents.filename {sort_order.upper()}, documents.id"
-            in str(statement)
-        )
+        assert f"ORDER BY documents.filename {sort_order.upper()}, documents.id" in str(statement)
     else:
         assert found == []
         session.scalars.assert_not_awaited()

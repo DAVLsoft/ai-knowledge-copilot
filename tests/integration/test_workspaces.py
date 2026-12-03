@@ -572,7 +572,6 @@ async def test_list_workspaces_rejects_invalid_query_params(
     assert response.json()["detail"] == "Invalid request"
 
 
-
 async def test_update_workspace_duplicate_name_returns_409(
     client: AsyncClient,
     db_session: AsyncSession,
@@ -595,9 +594,7 @@ async def test_update_workspace_duplicate_name_returns_409(
     )
 
     assert response.status_code == 409
-    assert response.json() == {
-        "detail": "A workspace with this name already exists"
-    }
+    assert response.json() == {"detail": "A workspace with this name already exists"}
 
     await db_session.refresh(first)
     await db_session.refresh(second)

@@ -31,9 +31,7 @@ async def list_workspaces(
     if term:
         query = query.where(Workspace.name.icontains(term, autoescape=True))
 
-    total = await session.scalar(
-        select(func.count()).select_from(query.subquery())
-    ) or 0
+    total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
 
     if offset >= total:
         return [], total
@@ -117,9 +115,7 @@ async def update_workspace(
 
     except IntegrityError as exc:
         await session.rollback()
-        raise ConflictError(
-            "A workspace with this name already exists"
-        ) from exc
+        raise ConflictError("A workspace with this name already exists") from exc
 
     except Exception:
         await session.rollback()

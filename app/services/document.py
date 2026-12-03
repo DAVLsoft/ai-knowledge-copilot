@@ -253,9 +253,7 @@ async def get_documents(
     if file_format is not None:
         query = query.where(Document.filename.iendswith(f".{file_format}"))
 
-    total = await session.scalar(
-        select(func.count()).select_from(query.subquery())
-    ) or 0
+    total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
 
     if offset >= total:
         return [], total
