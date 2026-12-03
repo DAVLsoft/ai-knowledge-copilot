@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Query, UploadFile, status
 from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep
 from app.exception_handlers import documented_errors
 from app.models import Document
-from app.schemas.document import DocumentRead
+from app.schemas.document import DocumentListParams, DocumentRead
 from app.schemas.pagination import DocumentListResponse
 from app.services.document import (
     create_document,
@@ -59,23 +59,23 @@ async def list_documents(
     workspace_id: uuid.UUID,
     session: SessionDep,
     current_user: CurrentUser,
-    search: Annotated[str | None, Query(max_length=255)] = None,
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    params: Annotated[DocumentListParams, Query()],
 ) -> DocumentListResponse:
     items, total = await get_documents(
         session=session,
         workspace_id=workspace_id,
         user_id=current_user.id,
-        search=search,
-        offset=offset,
-        limit=limit,
+        search=params.search,
+        offset=params.offset,
+        limit=params.limit,
+        document_status=params.status,
+        file_format=params.format,
     )
     return DocumentListResponse(
         items=[DocumentRead.model_validate(item) for item in items],
         total=total,
-        limit=limit,
-        offset=offset,
+        limit=params.limit,
+        offset=params.offset,
     )
 
 
