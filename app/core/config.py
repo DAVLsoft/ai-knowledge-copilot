@@ -48,6 +48,13 @@ class Settings(BaseSettings):
 
         return self
 
+    @model_validator(mode="after")
+    def validate_cors_origins(self) -> "Settings":
+        if "*" in self.backend_cors_origins:
+            raise ValueError("BACKEND_CORS_ORIGINS must list explicit origins, not '*'")
+
+        return self
+
     @property
     def refresh_cookie_max_age(self) -> int:
         if self.auth_refresh_cookie_max_age is not None:
