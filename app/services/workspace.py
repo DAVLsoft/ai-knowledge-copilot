@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,16 +11,18 @@ from app.models.workspace import Workspace
 
 async def list_workspaces(
     session: AsyncSession, *, owner_id: UUID, offset: int = 0, limit: int = 50
-) -> Sequence[Workspace]:
+) -> tuple[Sequence[Workspace], int]:
+    query = select(Workspace).where(Workspace.owner_id == owner_id)
+
+    total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    if offset >= total:
+        return [], total
+
     result = await session.scalars(
-        select(Workspace)
-        .where(Workspace.owner_id == owner_id)
-        .order_by(Workspace.created_at, Workspace.id)
-        .offset(offset)
-        .limit(limit)
+        query.order_by(Workspace.created_at, Workspace.id).offset(offset).limit(limit)
     )
 
-    return result.all()
+    return result.all(), total
 
 
 async def create_workspace(session: AsyncSession, *, name: str, owner_id: UUID) -> Workspace:

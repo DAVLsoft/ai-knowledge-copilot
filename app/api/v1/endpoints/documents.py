@@ -2,12 +2,13 @@ import uuid
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, File, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, File, Query, UploadFile, status
 
 from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep
 from app.exception_handlers import documented_errors
 from app.models import Document
 from app.schemas.document import DocumentRead
+from app.schemas.pagination import DocumentListResponse
 from app.services.document import (
     create_document,
     get_documents,
@@ -53,20 +54,26 @@ async def upload_document(
     return document
 
 
-@router.get(
-    "/workspaces/{workspace_id}/documents",
-    status_code=status.HTTP_200_OK,
-    response_model=list[DocumentRead],
-)
+@router.get("/workspaces/{workspace_id}/documents")
 async def list_documents(
     workspace_id: uuid.UUID,
     session: SessionDep,
     current_user: CurrentUser,
-) -> list[Document]:
-    return await get_documents(
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> DocumentListResponse:
+    items, total = await get_documents(
         session=session,
         workspace_id=workspace_id,
         user_id=current_user.id,
+        offset=offset,
+        limit=limit,
+    )
+    return DocumentListResponse(
+        items=[DocumentRead.model_validate(item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
     )
 
 

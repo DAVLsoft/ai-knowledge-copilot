@@ -10,6 +10,7 @@ from app.core.errors import NotFoundError
 from app.exception_handlers import documented_errors
 from app.models.chat_message import WorkspaceChatMessage
 from app.models.workspace import Workspace
+from app.schemas.pagination import WorkspaceListResponse
 from app.schemas.workspace import (
     ChatRequest,
     WorkspaceChatMessageRead,
@@ -27,19 +28,25 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=list[WorkspaceRead])
+@router.get("")
 async def workspace_list(
     session: SessionDep,
     user: CurrentUser,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
-) -> Sequence[Workspace]:
+) -> WorkspaceListResponse:
     """List workspaces owned by the authenticated user."""
-    return await workspace_service.list_workspaces(
+    items, total = await workspace_service.list_workspaces(
         session=session,
         owner_id=user.id,
         offset=offset,
         limit=limit,
+    )
+    return WorkspaceListResponse(
+        items=[WorkspaceRead.model_validate(item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
     )
 
 

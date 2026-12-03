@@ -33,11 +33,18 @@ async def test_create_workspace_and_list_only_own_workspaces(
 
     own_list = await client.get("/api/v1/workspaces", headers=owner_headers)
     assert own_list.status_code == 200
-    assert own_list.json() == [workspace]
+    assert own_list.json() == {"items": [workspace], "total": 1, "limit": 50, "offset": 0}
 
     other_list = await client.get("/api/v1/workspaces", headers=other_headers)
     assert other_list.status_code == 200
-    assert other_list.json() == []
+    assert other_list.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
+
+    for offset in (1, 2**63):
+        empty_page = await client.get(
+            "/api/v1/workspaces", headers=owner_headers, params={"limit": 1, "offset": offset}
+        )
+        assert empty_page.status_code == 200
+        assert empty_page.json() == {"items": [], "total": 1, "limit": 1, "offset": offset}
 
 
 async def test_workspace_names_are_unique_per_owner(
@@ -66,7 +73,12 @@ async def test_workspace_names_are_unique_per_owner(
 
     own_workspaces = await client.get(path, headers=owner_headers)
     assert own_workspaces.status_code == 200
-    assert own_workspaces.json() == [first.json()]
+    assert own_workspaces.json() == {
+        "items": [first.json()],
+        "total": 1,
+        "limit": 50,
+        "offset": 0,
+    }
 
 
 async def test_create_workspace_documents_conflict(client: AsyncClient) -> None:

@@ -2,11 +2,12 @@ import asyncio
 import logging
 import tempfile
 import uuid
+from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 
 from fastapi import UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
@@ -228,16 +229,21 @@ async def get_documents(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
-) -> list[Document]:
+    offset: int = 0,
+    limit: int = 50,
+) -> tuple[Sequence[Document], int]:
     await get_workspace(session, workspace_id, user_id)
 
-    result = await session.execute(
-        select(Document)
-        .where(Document.workspace_id == workspace_id)
-        .order_by(Document.created_at.desc())
+    query = select(Document).where(Document.workspace_id == workspace_id)
+    total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    if offset >= total:
+        return [], total
+
+    result = await session.scalars(
+        query.order_by(Document.created_at.desc(), Document.id).offset(offset).limit(limit)
     )
 
-    return list(result.scalars().all())
+    return result.all(), total
 
 
 async def delete_document(

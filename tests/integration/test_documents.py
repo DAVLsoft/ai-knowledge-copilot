@@ -183,7 +183,7 @@ async def test_upload_document_ingestion_error_and_retry(
 
     listed = await client.get(documents_url, headers=headers)
     assert listed.status_code == 200
-    assert listed.json()[0]["failure_reason"] == "Document processing failed"
+    assert listed.json()["items"][0]["failure_reason"] == "Document processing failed"
 
     retry_temp_paths: list[Path] = []
 
@@ -216,8 +216,8 @@ async def test_upload_document_ingestion_error_and_retry(
     await db_session.refresh(document)
     listed = await client.get(documents_url, headers=headers)
     assert listed.status_code == 200
-    assert listed.json()[0]["status"] == DocumentStatus.PROCESSED.value
-    assert listed.json()[0]["failure_reason"] is None
+    assert listed.json()["items"][0]["status"] == DocumentStatus.PROCESSED.value
+    assert listed.json()["items"][0]["failure_reason"] is None
     assert ai_service_mock.ingest_document.await_count == 2
 
 
@@ -436,6 +436,15 @@ async def test_list_documents(
     user = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=user.id)
     workspace_id = workspace.id
+    other_workspace = await create_workspace(db_session, owner_id=user.id, name="Other workspace")
+    db_session.add(
+        Document(
+            workspace_id=other_workspace.id,
+            filename="another.txt",
+            file_path="documents/another.txt",
+        )
+    )
+    await db_session.commit()
 
     login = await client.post(
         "/api/v1/login",
@@ -459,17 +468,27 @@ async def test_list_documents(
     assert response.status_code == 200
     body = response.json()
 
-    assert len(body) == 1
-    assert body[0]["filename"] == "report.txt"
-    assert body[0]["workspace_id"] == str(workspace_id)
-    assert body[0]["status"] == DocumentStatus.PROCESSED.value
+    assert body["total"] == 1
+    assert body["limit"] == 50
+    assert body["offset"] == 0
+    items = body["items"]
+    assert len(items) == 1
+    assert items[0]["filename"] == "report.txt"
+    assert items[0]["workspace_id"] == str(workspace_id)
+    assert items[0]["status"] == DocumentStatus.PROCESSED.value
 
-    document_id = uuid.UUID(body[0]["id"])
+    document_id = uuid.UUID(items[0]["id"])
     result = await db_session.execute(select(Document).where(Document.id == document_id))
     document = result.scalar_one()
 
     assert await storage.exists(document.file_path)
     assert await storage.read(document.file_path) == b"Test document"
+
+    path = f"/api/v1/workspaces/{workspace_id}/documents"
+    for offset in (1, 2**63):
+        empty_page = await client.get(path, headers=headers, params={"limit": 1, "offset": offset})
+        assert empty_page.status_code == 200
+        assert empty_page.json() == {"items": [], "total": 1, "limit": 1, "offset": offset}
 
 
 async def test_list_documents_database_error(
@@ -781,7 +800,7 @@ async def test_list_documents_empty(
     )
 
     assert response.status_code == 200
-    assert response.json() == []
+    assert response.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
 
 
 async def test_list_documents_from_another_users_workspace(
