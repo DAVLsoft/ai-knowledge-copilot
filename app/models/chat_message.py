@@ -21,6 +21,11 @@ class WorkspaceChatMessage(TimestampMixin, Base):
         ForeignKey("workspaces.id", ondelete="CASCADE"),
         index=True,
     )
+    chat_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        index=True,
+    )
     role: Mapped[ChatMessageRole] = mapped_column(
         Enum(
             ChatMessageRole,

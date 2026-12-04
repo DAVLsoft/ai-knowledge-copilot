@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, status
 
-from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep
+from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep, require_owned_workspace
 from app.core.errors import NotFoundError
 from app.exception_handlers import documented_errors
 from app.models.chat_message import WorkspaceChatMessage
@@ -20,6 +20,7 @@ from app.schemas.workspace import (
     WorkspaceUpdate,
 )
 from app.services import chat_history as chat_history_service
+from app.services import chat_session as chat_session_service
 from app.services import workspace as workspace_service
 from app.services.ai import ChatMessage, ChatRole, WorkspaceAnswer
 
@@ -67,20 +68,23 @@ async def workspace_list(
     ),
 )
 async def query_workspace(
-    workspace_id: UUID, data: ChatRequest, user: CurrentUser, session: SessionDep, ai: AIServiceDep
+    workspace_id: UUID,
+    data: ChatRequest,
+    user: CurrentUser,
+    session: SessionDep,
+    ai: AIServiceDep,
 ) -> WorkspaceAnswer:
-    """Ask a question in an owned workspace and return the answer with citations."""
-    workspace = await workspace_service.get_owned_workspace(
-        session=session,
-        workspace_id=workspace_id,
-        owner_id=user.id,
+    """Ask a question in a chat belonging to this workspace."""
+    workspace = await require_owned_workspace(workspace_id, session, user)
+    chat = await chat_session_service.get_owned_chat_session(
+        session, chat_id=data.chat_id, user_id=user.id
     )
-    if workspace is None:
-        raise NotFoundError("Workspace not found")
+    if chat.workspace_id != workspace.id:
+        raise NotFoundError("Chat session not found")
 
     messages = await chat_history_service.list_recent_messages(
         session=session,
-        workspace_id=workspace.id,
+        chat_id=chat.id,
     )
     history = [
         ChatMessage(role=ChatRole(message.role.value), content=message.content)
@@ -93,7 +97,8 @@ async def query_workspace(
     )
     await chat_history_service.save_turn(
         session=session,
-        workspace_id=workspace.id,
+        chat_id=chat.id,
+        user_id=user.id,
         question=data.question,
         answer=answer,
     )
