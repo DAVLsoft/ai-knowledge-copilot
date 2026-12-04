@@ -199,3 +199,70 @@ async def test_chat_history_rolls_back_when_commit_fails(
     after = await client.get(history_path, headers=headers)
     assert after.status_code == 200
     assert after.json() == before.json()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "",
+        "   ",
+        "\t\n",
+        "x" * 4001,
+    ],
+    ids=[
+        "empty",
+        "whitespace-only",
+        "tabs-and-newlines",
+        "exceeds-maximum-length",
+    ],
+)
+async def test_chat_rejects_invalid_question(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    question: str,
+) -> None:
+    owner = await create_user(db_session)
+    tokens = await create_auth_session(db_session, owner)
+
+    workspace = Workspace(name="Engineering", owner_id=owner.id)
+    db_session.add(workspace)
+    await db_session.commit()
+
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace.id}/chat",
+        headers={"Authorization": f"Bearer {tokens.access_token}"},
+        json={"question": question},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Invalid request"
+
+
+async def test_chat_accepts_question_at_maximum_length(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    owner = await create_user(db_session)
+    tokens = await create_auth_session(db_session, owner)
+
+    workspace = Workspace(name="Engineering", owner_id=owner.id)
+    db_session.add(workspace)
+    await db_session.commit()
+
+    question = "x" * 4000
+
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace.id}/chat",
+        headers={"Authorization": f"Bearer {tokens.access_token}"},
+        json={"question": question},
+    )
+
+    assert response.status_code == 200
+
+    history = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/chat/history",
+        headers={"Authorization": f"Bearer {tokens.access_token}"},
+    )
+
+    assert history.status_code == 200
+    assert history.json()[0]["content"] == question
