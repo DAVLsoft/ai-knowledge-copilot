@@ -43,6 +43,10 @@ class UserAlreadyExistsError(ConflictError):
     pass
 
 
+class WorkspaceQuotaExceededError(ConflictError):
+    pass
+
+
 class UnprocessableEntityError(AppError):
     pass
 
