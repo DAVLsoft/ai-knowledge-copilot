@@ -1,21 +1,24 @@
+import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.db.session import get_session
+from app.main import create_app
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
 from app.models.document import Document, DocumentStatus
+from app.models.document_chunk import DocumentChunk
 from app.models.workspace import Workspace
 from app.services.ai import LLMTimeoutError, StubAIService
 from app.services.auth import create_auth_session
 from tests.fakes.storage import FakeStorage
-from tests.integration.factories import (
-    create_user,
-    create_workspace,
-)
+from tests.integration.factories import create_user, create_workspace
 
 
 async def test_create_workspace_and_list_only_own_workspaces(
@@ -161,6 +164,94 @@ async def test_delete_workspace_cleans_up_related_data(
         )
         is None
     )
+
+
+async def test_delete_workspace_cleans_up_multiple_related_records(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    fake_storage: FakeStorage,
+) -> None:
+    owner = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+
+    documents = [
+        Document(
+            workspace_id=workspace.id,
+            filename=f"report_{index}.txt",
+            file_path=f"documents/report_{index}.txt",
+            status=DocumentStatus.PROCESSED,
+        )
+        for index in range(2)
+    ]
+
+    db_session.add_all(documents)
+    await db_session.flush()
+
+    chunks = [
+        DocumentChunk(
+            workspace_id=workspace.id,
+            document_id=document.id,
+            chunk_index=chunk_index,
+            content=f"Chunk {chunk_index}",
+            embedding=[0.1] * 768,
+        )
+        for document in documents
+        for chunk_index in range(2)
+    ]
+
+    messages = [
+        WorkspaceChatMessage(
+            workspace_id=workspace.id,
+            role=ChatMessageRole.USER,
+            content=f"Message {index}",
+            sources=[],
+        )
+        for index in range(3)
+    ]
+
+    storage_keys = [document.file_path for document in documents]
+
+    for storage_key in storage_keys:
+        await fake_storage.save(storage_key, b"Test document")
+
+    db_session.add_all([*chunks, *messages])
+    await db_session.commit()
+
+    workspace_id = workspace.id
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.delete(
+        f"/api/v1/workspaces/{workspace_id}",
+        headers=headers,
+    )
+
+    assert response.status_code == 204
+
+    assert await db_session.scalar(select(Workspace).where(Workspace.id == workspace_id)) is None
+
+    assert (
+        await db_session.scalar(select(Document).where(Document.workspace_id == workspace_id))
+        is None
+    )
+
+    assert (
+        await db_session.scalar(
+            select(DocumentChunk).where(DocumentChunk.workspace_id == workspace_id)
+        )
+        is None
+    )
+
+    assert (
+        await db_session.scalar(
+            select(WorkspaceChatMessage).where(WorkspaceChatMessage.workspace_id == workspace_id)
+        )
+        is None
+    )
+
+    for storage_key in storage_keys:
+        assert not await fake_storage.exists(storage_key)
 
 
 async def test_delete_workspace_from_another_user_returns_404(
@@ -601,3 +692,283 @@ async def test_update_workspace_duplicate_name_returns_409(
 
     assert first.name == "Engineering"
     assert second.name == "Marketing"
+
+
+async def test_create_workspace_within_quota(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.services.workspace.settings.workspace_max_per_user",
+        10,
+    )
+
+    owner = await create_user(db_session)
+
+    for index in range(9):
+        await create_workspace(
+            db_session,
+            owner_id=owner.id,
+            name=f"Workspace {index}",
+        )
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.post(
+        "/api/v1/workspaces",
+        headers=headers,
+        json={"name": "Workspace 10"},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["name"] == "Workspace 10"
+    assert response.json()["owner_id"] == str(owner.id)
+
+    workspaces = await db_session.scalars(select(Workspace).where(Workspace.owner_id == owner.id))
+
+    assert len(workspaces.all()) == 10
+
+
+async def test_create_workspace_exceeds_quota(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.services.workspace.settings.workspace_max_per_user",
+        10,
+    )
+    owner = await create_user(db_session)
+    owner_id = owner.id
+
+    for index in range(10):
+        await create_workspace(
+            db_session,
+            owner_id=owner_id,
+            name=f"Workspace {index}",
+        )
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.post(
+        "/api/v1/workspaces",
+        headers=headers,
+        json={"name": "Workspace 11"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Workspace limit reached"
+
+    workspaces = await db_session.scalars(select(Workspace).where(Workspace.owner_id == owner_id))
+
+    assert len(workspaces.all()) == 10
+
+
+async def test_workspace_quota_is_per_user(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    user_a = await create_user(
+        db_session,
+        email="user_a@example.com",
+        username="user_a",
+    )
+    user_a_id = user_a.id
+
+    user_b = await create_user(
+        db_session,
+        email="user_b@example.com",
+        username="user_b",
+    )
+    user_b_id = user_b.id
+
+    for index in range(3):
+        await create_workspace(
+            db_session,
+            owner_id=user_a_id,
+            name=f"User A Workspace {index}",
+        )
+
+    for index in range(2):
+        await create_workspace(
+            db_session,
+            owner_id=user_b_id,
+            name=f"User B Workspace {index}",
+        )
+
+    tokens = await create_auth_session(db_session, user_b)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.post(
+        "/api/v1/workspaces",
+        headers=headers,
+        json={"name": "User B Workspace 10"},
+    )
+
+    assert response.status_code == 201
+
+    user_a_workspaces = await db_session.scalars(
+        select(Workspace).where(Workspace.owner_id == user_a_id)
+    )
+    user_b_workspaces = await db_session.scalars(
+        select(Workspace).where(Workspace.owner_id == user_b_id)
+    )
+
+    assert len(user_a_workspaces.all()) == 3
+    assert len(user_b_workspaces.all()) == 3
+
+
+async def test_delete_workspace_commit_error_restores_files(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    fake_storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+
+    file_contents = {
+        "documents/report.txt": b"First document",
+        "documents/notes.txt": b"Second document",
+    }
+
+    documents = [
+        Document(
+            workspace_id=workspace.id,
+            filename="report.txt",
+            file_path="documents/report.txt",
+            status=DocumentStatus.PROCESSED,
+        ),
+        Document(
+            workspace_id=workspace.id,
+            filename="notes.txt",
+            file_path="documents/notes.txt",
+            status=DocumentStatus.PROCESSED,
+        ),
+    ]
+
+    db_session.add_all(documents)
+
+    for key, content in file_contents.items():
+        await fake_storage.save(key, content)
+
+    await db_session.commit()
+
+    workspace_id = workspace.id
+    document_ids = [document.id for document in documents]
+
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    rollback_mock = AsyncMock(wraps=db_session.rollback)
+    monkeypatch.setattr(db_session, "rollback", rollback_mock)
+
+    async def failing_commit() -> None:
+        raise RuntimeError("Database commit failed")
+
+    monkeypatch.setattr(db_session, "commit", failing_commit)
+
+    with pytest.raises(RuntimeError, match="Database commit failed"):
+        await client.delete(
+            f"/api/v1/workspaces/{workspace_id}",
+            headers=headers,
+        )
+
+    rollback_mock.assert_awaited_once()
+
+    assert await db_session.get(Workspace, workspace_id) is not None
+
+    for document_id in document_ids:
+        assert await db_session.get(Document, document_id) is not None
+
+    for key, content in file_contents.items():
+        assert await fake_storage.exists(key)
+        assert await fake_storage.read(key) == content
+
+
+async def test_concurrent_workspace_creation_respects_quota(
+    engine: AsyncEngine,
+) -> None:
+    session_factory = async_sessionmaker(
+        engine,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+
+    async with session_factory() as session:
+        owner = await create_user(session)
+        owner_id = owner.id
+
+        for index in range(2):
+            await create_workspace(
+                session,
+                owner_id=owner_id,
+                name=f"Workspace {index}",
+            )
+
+        tokens = await create_auth_session(session, owner)
+        access_token = tokens.access_token
+
+    app_a = create_app()
+    app_b = create_app()
+
+    async def override_session() -> AsyncIterator[AsyncSession]:
+        async with session_factory() as session:
+            yield session
+
+    app_a.dependency_overrides[get_session] = override_session
+    app_b.dependency_overrides[get_session] = override_session
+
+    headers = {"Authorization": f"Bearer {access_token}"}
+
+    start_event = asyncio.Event()
+    ready_count = 0
+    lock = asyncio.Lock()
+
+    async def create_workspace_request(
+        client: AsyncClient,
+        name: str,
+    ) -> int:
+        nonlocal ready_count
+
+        async with lock:
+            ready_count += 1
+            if ready_count == 2:
+                start_event.set()
+
+        await start_event.wait()
+
+        response = await client.post(
+            "/api/v1/workspaces",
+            headers=headers,
+            json={"name": name},
+        )
+
+        return response.status_code
+
+    async with (
+        AsyncClient(
+            transport=ASGITransport(app=app_a),
+            base_url="http://test",
+        ) as client_a,
+        AsyncClient(
+            transport=ASGITransport(app=app_b),
+            base_url="http://test",
+        ) as client_b,
+    ):
+        results = await asyncio.gather(
+            create_workspace_request(client_a, "Concurrent Workspace A"),
+            create_workspace_request(client_b, "Concurrent Workspace B"),
+        )
+
+    assert sorted(results) == [201, 409]
+
+    async with session_factory() as session:
+        workspace_count = await session.scalar(
+            select(func.count()).select_from(Workspace).where(Workspace.owner_id == owner_id)
+        )
+
+    assert workspace_count == 3
