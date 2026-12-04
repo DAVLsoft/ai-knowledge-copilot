@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     auth_login_rate_limit: int = Field(default=5, gt=0)
     auth_register_rate_limit: int = Field(default=3, gt=0)
 
-    workspace_max_per_user: int = Field(default=10, ge=1)
+    workspace_max_per_user: int = Field(default=3, ge=1)
 
     @field_validator("jwt_secret_key")
     @classmethod

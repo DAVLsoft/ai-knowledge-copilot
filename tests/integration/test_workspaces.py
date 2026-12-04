@@ -785,14 +785,14 @@ async def test_workspace_quota_is_per_user(
     )
     user_b_id = user_b.id
 
-    for index in range(10):
+    for index in range(3):
         await create_workspace(
             db_session,
             owner_id=user_a_id,
             name=f"User A Workspace {index}",
         )
 
-    for index in range(9):
+    for index in range(2):
         await create_workspace(
             db_session,
             owner_id=user_b_id,
@@ -817,8 +817,8 @@ async def test_workspace_quota_is_per_user(
         select(Workspace).where(Workspace.owner_id == user_b_id)
     )
 
-    assert len(user_a_workspaces.all()) == 10
-    assert len(user_b_workspaces.all()) == 10
+    assert len(user_a_workspaces.all()) == 3
+    assert len(user_b_workspaces.all()) == 3
 
 
 async def test_delete_workspace_commit_error_restores_files(
@@ -902,7 +902,7 @@ async def test_concurrent_workspace_creation_respects_quota(
         owner = await create_user(session)
         owner_id = owner.id
 
-        for index in range(9):
+        for index in range(2):
             await create_workspace(
                 session,
                 owner_id=owner_id,
@@ -971,4 +971,4 @@ async def test_concurrent_workspace_creation_respects_quota(
             select(func.count()).select_from(Workspace).where(Workspace.owner_id == owner_id)
         )
 
-    assert workspace_count == 10
+    assert workspace_count == 3
