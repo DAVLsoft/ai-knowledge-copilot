@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.core.errors import BadRequestError
 from app.models.document_chunk import EMBEDDING_DIMENSIONS
 from app.services.ai import (
+    AIConfigurationError,
     BatchedEmbeddingService,
     DeterministicEmbeddingProvider,
     DocumentParsingError,
@@ -245,12 +246,18 @@ async def test_pgvector_service_validation_and_di_factory(
 
     with pytest.raises(ValueError, match="positive"):
         PgVectorAIService(session_factory=session_factory, embedder=embedder, top_k=0)
+    with pytest.raises(ValueError, match="snippet_length"):
+        PgVectorAIService(session_factory=session_factory, embedder=embedder, snippet_length=0)
 
     service = PgVectorAIService(
         session_factory=session_factory,
         embedder=embedder,
         chunker=RecursiveTextChunker(chunk_size=32, chunk_overlap=4),
+        top_k=4,
+        min_similarity=0.35,
     )
+    assert service.top_k == 4
+    assert service.min_similarity == 0.35
     with pytest.raises(BadRequestError):
         await service.ask_workspace(workspace_id=uuid.uuid4(), query="!!!")
 
@@ -274,6 +281,10 @@ async def test_pgvector_service_validation_and_di_factory(
 
     get_embedding_service.cache_clear()
     monkeypatch.setattr(settings, "embedding_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", None)
+    with pytest.raises(AIConfigurationError, match="GEMINI_API_KEY"):
+        get_embedding_service()
+
     monkeypatch.setattr(settings, "gemini_api_key", SecretStr("fake-gemini-key"))
     gem_service = get_embedding_service()
     assert isinstance(gem_service.provider, GeminiEmbeddingProvider)
