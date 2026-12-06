@@ -18,6 +18,7 @@ from app.models.document_chunk import EMBEDDING_DIMENSIONS
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
 from app.services.ai import (
+    AIConfigurationError,
     AIService,
     BatchedEmbeddingService,
     DeterministicEmbeddingProvider,
@@ -45,9 +46,10 @@ def get_storage() -> StorageBackend:
 def get_embedding_service() -> BatchedEmbeddingService:
     provider: EmbeddingProvider
     if settings.embedding_provider == "gemini":
-        api_key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else ""
+        if not settings.has_gemini_api_key or settings.gemini_api_key is None:
+            raise AIConfigurationError
         provider = GeminiEmbeddingProvider(
-            api_key=api_key,
+            api_key=settings.gemini_api_key.get_secret_value(),
             model=settings.gemini_embedding_model,
             dimensions=EMBEDDING_DIMENSIONS,
             base_url=settings.gemini_base_url,
@@ -69,7 +71,14 @@ def get_embedding_service() -> BatchedEmbeddingService:
 def get_ai_service() -> AIService:
     # Stateless: sessions are opened per operation, so one instance serves all requests
     # and background ingestion tasks.
-    return PgVectorAIService(session_factory=SessionLocal, embedder=get_embedding_service())
+    return PgVectorAIService(
+        session_factory=SessionLocal,
+        embedder=get_embedding_service(),
+        top_k=settings.retrieval_top_k,
+        min_similarity=settings.retrieval_min_similarity,
+        dedup_threshold=settings.retrieval_dedup_threshold,
+        candidate_multiplier=settings.retrieval_candidate_multiplier,
+    )
 
 
 StorageDep = Annotated[StorageBackend, Depends(get_storage)]
