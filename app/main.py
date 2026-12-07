@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -9,9 +10,16 @@ from app.core.config import settings
 from app.db.session import engine
 from app.exception_handlers import register_exception_handlers
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    if settings.embedding_provider == "gemini" and not settings.has_gemini_api_key:
+        logger.warning(
+            "GEMINI_API_KEY is not configured. AI document ingestion and workspace chat "
+            "work only when a valid Gemini API token is set."
+        )
     yield
     await engine.dispose()
 
