@@ -4,11 +4,12 @@ import tempfile
 import uuid
 from collections.abc import Sequence
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
 from fastapi import UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
@@ -323,3 +324,38 @@ async def delete_document(
                 )
 
         raise
+
+
+async def recover_stale_pending_documents(
+    session: AsyncSession,
+    timeout_seconds: int,
+) -> int:
+    """Mark documents stuck in pending beyond the configured timeout as failed."""
+    cutoff = datetime.now(UTC) - timedelta(seconds=timeout_seconds)
+
+    failure_reason = (
+        f"Document processing timed out after {timeout_seconds} seconds. Please retry the document."
+    )[:255]
+
+    statement = (
+        update(Document)
+        .where(
+            Document.status == DocumentStatus.PENDING,
+            Document.updated_at < cutoff,
+        )
+        .values(
+            status=DocumentStatus.FAILED,
+            failure_reason=failure_reason,
+        )
+        .returning(Document.id)
+    )
+
+    try:
+        result = await session.execute(statement)
+        recovered_ids = result.scalars().all()
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+    return len(recovered_ids)

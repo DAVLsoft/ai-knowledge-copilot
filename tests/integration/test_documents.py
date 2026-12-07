@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from typing import Any, NoReturn, cast
@@ -17,7 +18,10 @@ from app.main import app
 from app.models.document import Document, DocumentStatus
 from app.models.user import User
 from app.services.ai import AIService
-from app.services.document import retry_document
+from app.services.document import (
+    recover_stale_pending_documents,
+    retry_document,
+)
 from app.services.storage import LocalStorage
 from tests.integration.factories import PASSWORD, create_user, create_workspace
 
@@ -1207,3 +1211,93 @@ async def test_delete_document_when_file_missing(
     assert result.scalar_one_or_none() is None
 
     assert not await storage.exists(storage_key)
+
+
+async def test_recover_stale_pending_documents(
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+
+    now = datetime.now(UTC)
+    stale_time = now - timedelta(minutes=10)
+    fresh_time = now - timedelta(minutes=1)
+
+    stale_document = Document(
+        workspace_id=workspace.id,
+        filename="stale.txt",
+        file_path="documents/stale.txt",
+        status=DocumentStatus.PENDING,
+        updated_at=stale_time,
+    )
+
+    fresh_document = Document(
+        workspace_id=workspace.id,
+        filename="fresh.txt",
+        file_path="documents/fresh.txt",
+        status=DocumentStatus.PENDING,
+        updated_at=fresh_time,
+    )
+
+    processed_document = Document(
+        workspace_id=workspace.id,
+        filename="processed.txt",
+        file_path="documents/processed.txt",
+        status=DocumentStatus.PROCESSED,
+        updated_at=stale_time,
+    )
+
+    failed_document = Document(
+        workspace_id=workspace.id,
+        filename="failed.txt",
+        file_path="documents/failed.txt",
+        status=DocumentStatus.FAILED,
+        failure_reason="Previous processing error",
+        updated_at=stale_time,
+    )
+
+    db_session.add_all(
+        [
+            stale_document,
+            fresh_document,
+            processed_document,
+            failed_document,
+        ]
+    )
+    await db_session.commit()
+
+    recovered_count = await recover_stale_pending_documents(
+        db_session,
+        timeout_seconds=300,
+    )
+
+    assert recovered_count == 1
+
+    result = await db_session.execute(
+        select(Document)
+        .where(Document.workspace_id == workspace.id)
+        .execution_options(populate_existing=True)
+    )
+    documents = {document.filename: document for document in result.scalars().all()}
+
+    assert documents["stale.txt"].status == DocumentStatus.FAILED
+
+    failure_reason = documents["stale.txt"].failure_reason
+
+    assert failure_reason is not None
+    assert "300 seconds" in failure_reason
+    assert "retry" in failure_reason.lower()
+
+    assert documents["fresh.txt"].status == DocumentStatus.PENDING
+
+    assert documents["processed.txt"].status == DocumentStatus.PROCESSED
+
+    assert documents["failed.txt"].status == DocumentStatus.FAILED
+    assert documents["failed.txt"].failure_reason == "Previous processing error"
+
+    second_recovery_count = await recover_stale_pending_documents(
+        db_session,
+        timeout_seconds=300,
+    )
+
+    assert second_recovery_count == 0

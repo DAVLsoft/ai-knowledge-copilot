@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -6,14 +7,37 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_router
 from app.core.config import settings
-from app.db.session import engine
+from app.db.session import SessionLocal, engine
 from app.exception_handlers import register_exception_handlers
+from app.services.document import recover_stale_pending_documents
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    yield
-    await engine.dispose()
+    try:
+        try:
+            async with SessionLocal() as session:
+                recovered_count = await recover_stale_pending_documents(
+                    session=session,
+                    timeout_seconds=settings.document_pending_timeout_seconds,
+                )
+
+            logger.info(
+                "Startup document recovery completed. Recovered %s stale document(s).",
+                recovered_count,
+            )
+
+        except Exception:
+            logger.exception(
+                "Startup document recovery failed. The application will continue starting."
+            )
+
+        yield
+
+    finally:
+        await engine.dispose()
 
 
 def create_app() -> FastAPI:

@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     postgres_password: SecretStr
     postgres_db: str
 
+    document_pending_timeout_seconds: int = Field(default=300, gt=0)
+    db_connect_timeout_seconds: int = Field(default=3, gt=0)
+    db_pool_timeout_seconds: int = Field(default=5, gt=0)
+    db_query_timeout_seconds: int = Field(default=3, gt=0)
+
     embedding_provider: Literal["deterministic", "gemini"] = "deterministic"
     gemini_api_key: SecretStr | None = None
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"

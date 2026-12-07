@@ -659,3 +659,66 @@ async def test_create_document_storage_error_cleans_up_file(
     ai_service.ingest_document.assert_not_awaited()
 
     assert file.file.closed
+
+
+@pytest.mark.parametrize(
+    ("recovered_ids", "expected_count"),
+    [
+        ([uuid.uuid4(), uuid.uuid4()], 2),
+        ([uuid.uuid4()], 1),
+        ([], 0),
+    ],
+    ids=["multiple-recovered", "single-recovered", "nothing-to-recover"],
+)
+async def test_recover_stale_pending_documents_returns_count(
+    session: MagicMock,
+    recovered_ids: list[uuid.UUID],
+    expected_count: int,
+) -> None:
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = recovered_ids
+    session.execute.return_value = result
+
+    count = await document_service.recover_stale_pending_documents(
+        cast(AsyncSession, session),
+        timeout_seconds=300,
+    )
+
+    assert count == expected_count
+    session.execute.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_awaited()
+
+    statement = str(session.execute.await_args.args[0])
+    assert "documents.status" in statement
+    assert "documents.updated_at" in statement
+    assert "RETURNING documents.id" in statement
+
+
+@pytest.mark.parametrize("failure_at", ["execute", "commit"])
+async def test_recover_stale_pending_documents_rolls_back_on_error(
+    session: MagicMock,
+    failure_at: str,
+) -> None:
+    if failure_at == "execute":
+        session.execute.side_effect = RuntimeError("Database error")
+    else:
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [uuid.uuid4()]
+        session.execute.return_value = result
+        session.commit.side_effect = RuntimeError("Commit error")
+
+    expected_error = "Database error" if failure_at == "execute" else "Commit error"
+
+    with pytest.raises(RuntimeError, match=expected_error):
+        await document_service.recover_stale_pending_documents(
+            cast(AsyncSession, session),
+            timeout_seconds=300,
+        )
+
+    session.rollback.assert_awaited_once()
+
+    if failure_at == "execute":
+        session.commit.assert_not_awaited()
+    else:
+        session.commit.assert_awaited_once()
