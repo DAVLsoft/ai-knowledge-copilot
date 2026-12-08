@@ -68,3 +68,19 @@ def test_cors_explicit_origins_are_valid() -> None:
     settings = build_settings(backend_cors_origins=["https://app.example.com"])
 
     assert settings.backend_cors_origins == ["https://app.example.com"]
+
+
+def test_gemini_is_default_and_required_in_production() -> None:
+    default_settings = build_settings()
+    assert default_settings.embedding_provider == "gemini"
+    assert default_settings.has_gemini_api_key is False
+
+    with pytest.raises(ValidationError, match="GEMINI_API_KEY"):
+        build_settings(environment="production", auth_refresh_cookie_secure=True)
+
+    prod_settings = build_settings(
+        environment="production",
+        auth_refresh_cookie_secure=True,
+        gemini_api_key="valid-gemini-token",
+    )
+    assert prod_settings.has_gemini_api_key is True
