@@ -4,6 +4,7 @@ from app.core.errors import (
     AppError,
     BadGatewayError,
     GatewayTimeoutError,
+    RateLimitExceededError,
     ServiceUnavailableError,
     UnprocessableEntityError,
 )
@@ -34,3 +35,7 @@ class LLMGenerationError(AIServiceError, BadGatewayError):
 
 class LLMTimeoutError(GatewayTimeoutError, LLMGenerationError):
     default_message = "The AI model did not respond in time"
+
+
+class LLMRateLimitError(RateLimitExceededError, LLMGenerationError):
+    default_message = "AI model rate limit exceeded; please try again shortly"

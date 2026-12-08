@@ -82,6 +82,15 @@ class Settings(BaseSettings):
     retrieval_dedup_threshold: float = Field(default=0.9, gt=0.0, le=1.0)
     retrieval_candidate_multiplier: int = Field(default=4, ge=1, le=20)
 
+    gemini_llm_model: str = "gemini-3.5-flash-lite"
+    llm_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    llm_max_output_tokens: int = Field(default=1024, ge=64, le=8192)
+    llm_timeout_seconds: float = Field(default=30.0, gt=0.0)
+    llm_max_retries: int = Field(default=2, ge=0, le=10)
+    llm_retry_base_delay: float = Field(default=0.5, ge=0.0)
+    llm_max_history_messages: int = Field(default=10, ge=0, le=50)
+    llm_max_history_chars: int = Field(default=6000, ge=0, le=50000)
+
     @property
     def has_gemini_api_key(self) -> bool:
         return bool(self.gemini_api_key and self.gemini_api_key.get_secret_value().strip())
