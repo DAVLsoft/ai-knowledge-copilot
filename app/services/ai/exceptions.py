@@ -4,6 +4,7 @@ from app.core.errors import (
     AppError,
     BadGatewayError,
     GatewayTimeoutError,
+    ServiceUnavailableError,
     UnprocessableEntityError,
 )
 
@@ -13,6 +14,10 @@ class AIServiceError(AppError):
 
     def __init__(self, message: str | None = None) -> None:
         super().__init__(message or self.default_message)
+
+
+class AIConfigurationError(AIServiceError, ServiceUnavailableError):
+    default_message = "AI features require a valid GEMINI_API_KEY token to be configured"
 
 
 class DocumentParsingError(AIServiceError, UnprocessableEntityError):

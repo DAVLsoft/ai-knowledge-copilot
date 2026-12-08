@@ -14,6 +14,7 @@ from app.services.ai.embeddings import (
     l2_normalize,
 )
 from app.services.ai.exceptions import (
+    AIConfigurationError,
     AIServiceError,
     DocumentParsingError,
     EmbeddingServiceError,
@@ -33,11 +34,13 @@ from app.services.ai.extractors import (
     normalize_text,
 )
 from app.services.ai.interface import AIService
+from app.services.ai.retrieval import WorkspaceRetriever, deduplicate, shingles, text_overlap
 from app.services.ai.schemas import (
     ChatMessage,
     ChatRole,
     DocumentChunk,
     IngestionResult,
+    RetrievedChunk,
     SourceCitation,
     TextChunk,
     WorkspaceAnswer,
@@ -48,6 +51,7 @@ from app.services.ai.stub import StubAIService
 __all__ = [
     "EXTRACTOR_REGISTRY",
     "SUPPORTED_EXTENSIONS",
+    "AIConfigurationError",
     "AIService",
     "AIServiceError",
     "BatchedEmbeddingService",
@@ -69,16 +73,21 @@ __all__ = [
     "PgVectorAIService",
     "PlainTextExtractor",
     "RecursiveTextChunker",
+    "RetrievedChunk",
     "SourceCitation",
     "StubAIService",
     "TextChunk",
     "TextExtractor",
     "TransientEmbeddingError",
     "WorkspaceAnswer",
+    "WorkspaceRetriever",
     "count_tokens",
+    "deduplicate",
     "extract_document",
     "extract_segments_from_bytes",
     "l2_normalize",
     "normalize_text",
+    "shingles",
+    "text_overlap",
     "tokenize",
 ]

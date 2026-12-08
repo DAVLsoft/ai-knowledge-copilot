@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 from typing import Literal, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import ConflictError, WorkspaceQuotaExceededError
+from app.db.session import get_session
 from app.models.workspace import Workspace
 from app.services import workspace as workspace_service
 
@@ -342,6 +344,25 @@ async def test_update_workspace_rolls_back_on_unexpected_error() -> None:
 
 
 # ---------------------------------------------------------------------------
+# get_session
+# ---------------------------------------------------------------------------
+
+
+async def test_get_session_yields_session_from_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_session = MagicMock()
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=mock_session)
+    cm.__aexit__ = AsyncMock(return_value=None)
+    monkeypatch.setattr("app.db.session.SessionLocal", MagicMock(return_value=cm))
+
+    yielded = [session async for session in get_session()]
+
+    assert yielded == [mock_session]
+
+
+# ---------------------------------------------------------------------------
 # delete_workspace
 # ---------------------------------------------------------------------------
 
@@ -546,3 +567,46 @@ async def test_delete_workspace_logs_file_restore_failure(
     session.rollback.assert_awaited_once()
     storage.save.assert_awaited_once()
     assert "Failed to restore file" in caplog.text
+
+
+async def test_delete_workspace_restores_files_and_logs_restore_errors_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = make_session()
+    workspace = Workspace(name="Engineering", owner_id=uuid4())
+    session.scalar.return_value = workspace
+
+    documents_result = MagicMock()
+    documents_result.all.return_value = [
+        SimpleNamespace(file_path="documents/ok.txt"),
+        SimpleNamespace(file_path="documents/broken.txt"),
+    ]
+    session.scalars.return_value = documents_result
+
+    storage = make_storage()
+    session.commit.side_effect = RuntimeError("Database commit failed")
+
+    original_save = storage.save
+
+    async def flaky_save(key: str, data: bytes) -> None:
+        if key == "documents/broken.txt":
+            raise OSError("Disk full")
+        await original_save(key, data)
+
+    monkeypatch.setattr(storage, "save", flaky_save)
+
+    with (
+        caplog.at_level(logging.ERROR, logger="app.services.workspace"),
+        pytest.raises(RuntimeError, match="Database commit failed"),
+    ):
+        await workspace_service.delete_workspace(
+            cast(AsyncSession, session),
+            workspace_id=uuid4(),
+            owner_id=workspace.owner_id,
+            storage=storage,
+        )
+
+    session.rollback.assert_awaited_once()
+    assert original_save.await_count == 1
+    assert "Failed to restore file documents/broken.txt" in caplog.text

@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     postgres_password: SecretStr
     postgres_db: str
 
-    embedding_provider: Literal["deterministic", "gemini"] = "deterministic"
+    embedding_provider: Literal["gemini", "deterministic"] = "gemini"
     gemini_api_key: SecretStr | None = None
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     gemini_embedding_model: str = "gemini-embedding-001"
@@ -78,6 +78,25 @@ class Settings(BaseSettings):
     embedding_max_retries: int = Field(default=3, ge=0, le=10)
     embedding_retry_base_delay: float = Field(default=0.5, ge=0.0)
     embedding_timeout_seconds: float = Field(default=30.0, gt=0.0)
+
+    retrieval_top_k: int = Field(default=5, ge=1, le=50)
+    retrieval_min_similarity: float = Field(default=0.55, ge=0.0, le=1.0)
+    retrieval_dedup_threshold: float = Field(default=0.9, gt=0.0, le=1.0)
+    retrieval_candidate_multiplier: int = Field(default=4, ge=1, le=20)
+
+    @property
+    def has_gemini_api_key(self) -> bool:
+        return bool(self.gemini_api_key and self.gemini_api_key.get_secret_value().strip())
+
+    @model_validator(mode="after")
+    def validate_gemini_settings(self) -> "Settings":
+        if (
+            self.environment == "production"
+            and self.embedding_provider == "gemini"
+            and not self.has_gemini_api_key
+        ):
+            raise ValueError("GEMINI_API_KEY must be configured when using Gemini in production")
+        return self
 
     @property
     def database_url(self) -> URL:
