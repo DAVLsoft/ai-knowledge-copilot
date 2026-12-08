@@ -20,6 +20,7 @@ from app.core.security import (
 )
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
+from app.models.workspace import Workspace
 from app.schemas.auth import RegisterRequest
 from app.services.auth import (
     AuthTokenPair,
@@ -50,7 +51,7 @@ def _make_integrity_error(
     return IntegrityError("INSERT INTO users ...", params=None, orig=orig)
 
 
-async def test_register_creates_user(client: AsyncClient) -> None:
+async def test_register_creates_user(client: AsyncClient, db_session: AsyncSession) -> None:
     response = await client.post(
         "/api/v1/register",
         json={
@@ -67,8 +68,16 @@ async def test_register_creates_user(client: AsyncClient) -> None:
     assert body["is_active"] is True
     assert "password" not in body
     assert "hashed_password" not in body
+    registered_user_id = uuid.UUID(body["id"])
 
-    # A freshly registered user can log in by username and has no full name yet.
+    workspaces = await db_session.scalars(
+        select(Workspace).where(Workspace.owner_id == registered_user_id)
+    )
+
+    user_workspaces = workspaces.all()
+
+    assert len(user_workspaces) == 1
+
     login = await client.post("/api/v1/login", data={"username": "newuser", "password": PASSWORD})
     assert login.status_code == 200
     assert login.json()["user"] == body

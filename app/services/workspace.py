@@ -7,8 +7,10 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError
+from app.core.config import settings
+from app.core.errors import ConflictError, WorkspaceQuotaExceededError
 from app.models.document import Document
+from app.models.user import User
 from app.models.workspace import Workspace
 from app.services.storage import StorageBackend
 
@@ -58,14 +60,31 @@ async def create_workspace(
     name: str,
     owner_id: UUID,
 ) -> Workspace:
-    workspace = Workspace(name=name, owner_id=owner_id)
-
     try:
+        await session.execute(select(User.id).where(User.id == owner_id).with_for_update())
+
+        workspace_count = (
+            await session.scalar(
+                select(func.count()).select_from(Workspace).where(Workspace.owner_id == owner_id)
+            )
+            or 0
+        )
+
+        if workspace_count >= settings.workspace_max_per_user:
+            raise WorkspaceQuotaExceededError("Workspace limit reached")
+
+        workspace = Workspace(name=name, owner_id=owner_id)
+
         session.add(workspace)
         await session.commit()
+
     except IntegrityError as exc:
         await session.rollback()
         raise ConflictError("A workspace with this name already exists") from exc
+
+    except Exception:
+        await session.rollback()
+        raise
 
     await session.refresh(workspace)
 
