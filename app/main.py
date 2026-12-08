@@ -7,14 +7,17 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_router
 from app.core.config import settings
+from app.core.logging_utils import configure_logging
 from app.db.session import engine
 from app.exception_handlers import register_exception_handlers
+from app.middleware.request_id import RequestIDMiddleware
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
     if settings.embedding_provider == "gemini" and not settings.has_gemini_api_key:
         logger.warning(
             "GEMINI_API_KEY is not configured. AI document ingestion and workspace chat "
@@ -33,6 +36,7 @@ def create_app() -> FastAPI:
         redoc_url=None,
         lifespan=lifespan,
     )
+    app.add_middleware(RequestIDMiddleware)
 
     if settings.backend_cors_origins:
         app.add_middleware(
@@ -40,7 +44,12 @@ def create_app() -> FastAPI:
             allow_origins=settings.backend_cors_origins,
             allow_credentials=True,
             allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-Request-ID",
+            ],
+            expose_headers=["X-Request-ID"],
         )
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)
