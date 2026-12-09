@@ -260,7 +260,7 @@ async def test_only_low_similarity_chunks_yield_empty_context_and_no_relevant_an
         workspace_id=workspace.id, query="budget", chat_history=history
     )
     assert answer.citations == []
-    assert answer.answer == f"{NO_RELEVANT_CONTEXT_ANSWER} Considered 1 previous message(s)."
+    assert answer.answer == NO_RELEVANT_CONTEXT_ANSWER
 
     # Negative cosine similarity is never surfaced, even with the threshold disabled.
     unfiltered = await service.search_workspace(
