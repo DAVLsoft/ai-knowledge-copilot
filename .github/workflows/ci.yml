@@ -62,6 +62,13 @@ jobs:
       - name: Mypy
         run: uv run mypy
 
+      - name: Alembic migrations
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade -1
+          uv run alembic upgrade head
+          uv run alembic check
+
       - name: Pytest (with coverage)
         run: uv run pytest
 

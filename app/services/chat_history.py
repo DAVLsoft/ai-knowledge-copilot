@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -7,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
 from app.services.ai import WorkspaceAnswer
+from app.services.chat_session import get_owned_chat_session
 
 
 async def list_messages(
@@ -23,11 +25,11 @@ async def list_messages(
 
 
 async def list_recent_messages(
-    session: AsyncSession, *, workspace_id: UUID
+    session: AsyncSession, *, chat_id: UUID
 ) -> Sequence[WorkspaceChatMessage]:
     result = await session.scalars(
         select(WorkspaceChatMessage)
-        .where(WorkspaceChatMessage.workspace_id == workspace_id)
+        .where(WorkspaceChatMessage.chat_id == chat_id)
         .order_by(WorkspaceChatMessage.id.desc())
         .limit(50)
     )
@@ -35,24 +37,31 @@ async def list_recent_messages(
 
 
 async def save_turn(
-    session: AsyncSession, *, workspace_id: UUID, question: str, answer: WorkspaceAnswer
+    session: AsyncSession, *, chat_id: UUID, user_id: UUID, question: str, answer: WorkspaceAnswer
 ) -> None:
-    user_message = WorkspaceChatMessage(
-        workspace_id=workspace_id,
-        role=ChatMessageRole.USER,
-        content=question,
-        sources=[],
-    )
-
-    assistant_message = WorkspaceChatMessage(
-        workspace_id=workspace_id,
-        role=ChatMessageRole.ASSISTANT,
-        content=answer.answer,
-        sources=[citation.model_dump(mode="json") for citation in answer.citations],
-    )
-
-    session.add_all([user_message, assistant_message])
     try:
+        chat = await get_owned_chat_session(
+            session, chat_id=chat_id, user_id=user_id, for_update=True
+        )
+        chat.updated_at = datetime.now(UTC)
+        session.add_all(
+            [
+                WorkspaceChatMessage(
+                    chat_id=chat.id,
+                    workspace_id=chat.workspace_id,
+                    role=ChatMessageRole.USER,
+                    content=question,
+                    sources=[],
+                ),
+                WorkspaceChatMessage(
+                    chat_id=chat.id,
+                    workspace_id=chat.workspace_id,
+                    role=ChatMessageRole.ASSISTANT,
+                    content=answer.answer,
+                    sources=[citation.model_dump(mode="json") for citation in answer.citations],
+                ),
+            ]
+        )
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()

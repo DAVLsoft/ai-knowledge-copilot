@@ -52,6 +52,7 @@ class ChatRequest(BaseModel):
             max_length=4000,
         ),
     ]
+    chat_id: UUID
 
 
 class WorkspaceChatMessageRead(BaseModel):
