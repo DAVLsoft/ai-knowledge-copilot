@@ -1,7 +1,7 @@
 """add document upload metadata
 
 Revision ID: fad0fbde3950
-Revises: 8334758507d5
+Revises: 7a1a8e65ed49
 Create Date: 2026-12-07 14:51:35.541904+00:00
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "fad0fbde3950"
-down_revision: str | Sequence[str] | None = "8334758507d5"
+down_revision: str | Sequence[str] | None = "7a1a8e65ed49"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
