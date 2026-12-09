@@ -38,7 +38,7 @@ async def workspace_list(
     params: Annotated[WorkspaceListParams, Query()],
 ) -> WorkspaceListResponse:
     """List workspaces owned by the authenticated user."""
-    items, total = await workspace_service.list_workspaces(
+    return await workspace_service.list_workspaces(
         session=session,
         owner_id=user.id,
         search=params.search,
@@ -46,13 +46,6 @@ async def workspace_list(
         limit=params.limit,
         sort_by=params.sort_by,
         sort_order=params.sort_order,
-    )
-
-    return WorkspaceListResponse(
-        items=[WorkspaceRead.model_validate(item) for item in items],
-        total=total,
-        limit=params.limit,
-        offset=params.offset,
     )
 
 

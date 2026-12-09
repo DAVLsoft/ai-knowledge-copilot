@@ -44,7 +44,12 @@ async def test_create_workspace_and_list_only_own_workspaces(
 
     own_list = await client.get("/api/v1/workspaces", headers=owner_headers)
     assert own_list.status_code == 200
-    assert own_list.json() == {"items": [workspace], "total": 1, "limit": 50, "offset": 0}
+    assert own_list.json() == {
+        "items": [{**workspace, "documents_count": 0}],
+        "total": 1,
+        "limit": 50,
+        "offset": 0,
+    }
 
     other_list = await client.get("/api/v1/workspaces", headers=other_headers)
     assert other_list.status_code == 200
@@ -56,6 +61,51 @@ async def test_create_workspace_and_list_only_own_workspaces(
         )
         assert empty_page.status_code == 200
         assert empty_page.json() == {"items": [], "total": 1, "limit": 1, "offset": offset}
+
+
+async def test_list_workspaces_includes_document_counts(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    owner = await create_user(db_session)
+    other = await create_user(db_session, email="other@example.com", username="other")
+    empty = await create_workspace(db_session, owner_id=owner.id, name="Empty")
+    populated = await create_workspace(db_session, owner_id=owner.id, name="Reports")
+    foreign = await create_workspace(db_session, owner_id=other.id, name="Foreign")
+    db_session.add_all(
+        [
+            Document(
+                workspace_id=workspace.id,
+                filename=filename,
+                file_path=f"documents/{filename}",
+                status=status,
+            )
+            for workspace, filename, status in (
+                (populated, "draft.txt", DocumentStatus.PENDING),
+                (populated, "report.txt", DocumentStatus.PROCESSED),
+                (foreign, "private.txt", DocumentStatus.FAILED),
+            )
+        ]
+    )
+    await db_session.commit()
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    response = await client.get("/api/v1/workspaces", headers=headers, params={"sort_by": "name"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 2
+    assert [(item["id"], item["documents_count"]) for item in body["items"]] == [
+        (str(empty.id), 0),
+        (str(populated.id), 2),
+    ]
+
+    page = await client.get(
+        "/api/v1/workspaces", headers=headers, params={"sort_by": "name", "limit": 1, "offset": 1}
+    )
+
+    assert page.status_code == 200
+    assert page.json() == {"items": [body["items"][1]], "total": 2, "limit": 1, "offset": 1}
 
 
 async def test_update_workspace(
@@ -314,7 +364,7 @@ async def test_workspace_names_are_unique_per_owner(
     own_workspaces = await client.get(path, headers=owner_headers)
     assert own_workspaces.status_code == 200
     assert own_workspaces.json() == {
-        "items": [first.json()],
+        "items": [{**first.json(), "documents_count": 0}],
         "total": 1,
         "limit": 50,
         "offset": 0,
