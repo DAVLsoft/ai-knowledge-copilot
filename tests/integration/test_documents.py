@@ -1,7 +1,8 @@
 import asyncio
 import hashlib
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
 from typing import Any, NoReturn, cast
@@ -51,6 +52,41 @@ def worker_session(
         join_transaction_mode="create_savepoint",
     )
     monkeypatch.setattr("app.services.document.SessionLocal", factory)
+
+
+async def test_upload_stops_reading_oversized_request(client: AsyncClient) -> None:
+    reached_end = False
+
+    async def body() -> AsyncIterator[bytes]:
+        nonlocal reached_end
+
+        yield (
+            b"--upload-test\r\n"
+            b'Content-Disposition: form-data; name="file"; filename="large.txt"\r\n'
+            b"Content-Type: text/plain\r\n\r\n"
+        )
+
+        chunk = b"x" * (1024 * 1024)
+        for _ in range(12):
+            yield chunk
+
+        reached_end = True
+        yield b"\r\n--upload-test--\r\n"
+
+    request = client.build_request(
+        "POST",
+        f"/api/v1/workspaces/{uuid.uuid4()}/documents",
+        headers={"Content-Type": "multipart/form-data; boundary=upload-test"},
+        content=body(),
+    )
+
+    assert "content-length" not in request.headers
+
+    response = await client.send(request)
+
+    assert response.status_code == 413
+    assert response.json() == {"detail": HTTPStatus.REQUEST_ENTITY_TOO_LARGE.phrase}
+    assert not reached_end
 
 
 @pytest.mark.usefixtures("worker_session")
