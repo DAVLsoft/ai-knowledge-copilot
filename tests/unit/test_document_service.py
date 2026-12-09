@@ -39,6 +39,22 @@ def make_file(filename: str = "report.txt") -> UploadFile:
     )
 
 
+def make_claim_result(document: Document) -> MagicMock:
+    result = MagicMock()
+    result.mappings.return_value.one_or_none.return_value = {
+        "workspace_id": document.workspace_id,
+        "filename": document.filename,
+        "file_path": document.file_path,
+    }
+    return result
+
+
+def make_final_result(document_id: uuid.UUID | None) -> MagicMock:
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = document_id
+    return result
+
+
 @pytest.fixture
 def workspace() -> MagicMock:
     return MagicMock(id=uuid.uuid4())
@@ -113,8 +129,15 @@ async def test_process_document(
         file_path="documents/report.pdf",
         status=DocumentStatus.PENDING,
     )
+
     await storage.save(document.file_path, b"Test PDF content")
-    session.get = AsyncMock(return_value=document)
+
+    session.execute = AsyncMock(
+        side_effect=[
+            make_claim_result(document),
+            make_final_result(document.id),
+        ]
+    )
 
     session_context = MagicMock()
     session_context.__aenter__.return_value = session
@@ -134,8 +157,6 @@ async def test_process_document(
         storage,
     )
 
-    session.get.assert_awaited_once_with(Document, document.id)
-
     ai_service.ingest_document.assert_awaited_once()
 
     call_kwargs = ai_service.ingest_document.await_args.kwargs
@@ -146,11 +167,178 @@ async def test_process_document(
     assert call_kwargs["file_path"].name == "document.pdf"
     assert call_kwargs["file_path"].exists() is False
 
-    assert document.status == (DocumentStatus.FAILED if error else DocumentStatus.PROCESSED)
-    assert document.failure_reason == reason
+    assert session.execute.await_count == 2
+    assert session.commit.await_count == 2
 
-    session.commit.assert_awaited_once()
+    claim_statement = session.execute.await_args_list[0].args[0]
+    final_statement = session.execute.await_args_list[1].args[0]
+
+    assert "processing_token" in str(claim_statement)
+    assert "processing_token" in str(final_statement)
+
+    params = final_statement.compile().params
+
+    expected_status = DocumentStatus.FAILED if error else DocumentStatus.PROCESSED
+
+    assert params["status"] == expected_status
+    assert params["failure_reason"] == reason
+    assert params["processing_token"] is None
+
     session_context.__aexit__.assert_awaited_once()
+
+
+async def test_process_document_skips_stale_processing_result(
+    monkeypatch: pytest.MonkeyPatch,
+    session: MagicMock,
+    storage: StorageBackend,
+) -> None:
+    document = Document(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        filename="report.txt",
+        file_path="documents/report.txt",
+        status=DocumentStatus.PENDING,
+    )
+
+    await storage.save(document.file_path, b"Test document content")
+
+    session.execute = AsyncMock(
+        side_effect=[
+            make_claim_result(document),
+            make_final_result(None),
+        ]
+    )
+
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = session
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    ai_service = MagicMock()
+    ai_service.ingest_document = AsyncMock()
+
+    await document_service.process_document(
+        document.id,
+        cast(AIService, ai_service),
+        storage,
+    )
+
+    ai_service.ingest_document.assert_awaited_once()
+
+    assert session.execute.await_count == 2
+    assert session.commit.await_count == 2
+    session.rollback.assert_not_awaited()
+
+    final_statement = session.execute.await_args_list[1].args[0]
+
+    where_clause = final_statement.whereclause
+
+    assert where_clause is not None
+
+    where_sql = str(where_clause)
+
+    assert "documents.id =" in where_sql
+    assert "documents.status =" in where_sql
+    assert "documents.processing_token =" in where_sql
+
+    where_params = where_clause.compile().params
+
+    assert any(
+        "processing_token" in name and value is not None for name, value in where_params.items()
+    )
+
+    assert "RETURNING documents.id" in str(final_statement)
+
+    session_context.__aexit__.assert_awaited_once()
+
+
+async def test_process_document_skips_already_claimed_document(
+    monkeypatch: pytest.MonkeyPatch,
+    session: MagicMock,
+) -> None:
+    document = Document(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        filename="report.txt",
+        file_path="documents/report.txt",
+        status=DocumentStatus.PENDING,
+        processing_token=uuid.uuid4(),
+    )
+
+    result = MagicMock()
+    result.mappings.return_value.one_or_none.return_value = None
+    session.execute = AsyncMock(return_value=result)
+
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = session
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    ai_service = MagicMock()
+    ai_service.ingest_document = AsyncMock()
+
+    await document_service.process_document(
+        document.id,
+        cast(AIService, ai_service),
+        MagicMock(),
+    )
+
+    ai_service.ingest_document.assert_not_awaited()
+
+    session.execute.assert_awaited_once()
+    session.commit.assert_awaited_once()
+
+    statement = session.execute.await_args.args[0]
+    where_clause = str(statement.whereclause)
+
+    assert "documents.id =" in where_clause
+    assert "documents.status =" in where_clause
+    assert "documents.processing_token IS NULL" in where_clause
+
+    session_context.__aexit__.assert_awaited_once()
+
+
+async def test_retry_document_clears_processing_token(
+    session: MagicMock,
+) -> None:
+    processing_token = uuid.uuid4()
+
+    document = Document(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        filename="report.txt",
+        file_path="documents/report.txt",
+        status=DocumentStatus.FAILED,
+        failure_reason="Document processing timed out",
+        processing_token=processing_token,
+    )
+
+    session.scalar = AsyncMock(return_value=document)
+
+    result = await document_service.retry_document(
+        session=cast(AsyncSession, session),
+        document_id=document.id,
+        user_id=uuid.uuid4(),
+    )
+
+    assert result is document
+    assert document.status == DocumentStatus.PENDING
+    assert document.failure_reason is None
+    assert document.processing_token is None
+
+    session.scalar.assert_awaited_once()
+    session.flush.assert_awaited_once()
+    session.refresh.assert_awaited_once_with(document)
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_awaited()
 
 
 async def test_create_document_unsupported_file_type(
@@ -275,12 +463,23 @@ async def test_ingest_document_failed_status_commit_error(
         file_path="documents/report.txt",
         status=DocumentStatus.PENDING,
     )
+
     await storage.save(document.file_path, b"Test document content")
+
     ai_service = MagicMock()
     ai_service.ingest_document = AsyncMock(side_effect=RuntimeError("Ingestion failed"))
 
-    session.commit.side_effect = RuntimeError("Status update failed")
-    session.get = AsyncMock(return_value=document)
+    session.execute = AsyncMock(
+        side_effect=[
+            make_claim_result(document),
+            make_final_result(document.id),
+        ]
+    )
+
+    session.commit.side_effect = [
+        None,
+        RuntimeError("Status update failed"),
+    ]
 
     session_context = MagicMock()
     session_context.__aenter__.return_value = session
@@ -298,12 +497,18 @@ async def test_ingest_document_failed_status_commit_error(
             storage,
         )
 
-    assert document.status == DocumentStatus.FAILED
-    assert document.failure_reason == "Document processing failed"
-
     ai_service.ingest_document.assert_awaited_once()
-    session.commit.assert_awaited_once()
+
+    assert session.execute.await_count == 2
+    assert session.commit.await_count == 2
     session.rollback.assert_awaited_once()
+
+    final_statement = str(session.execute.await_args_list[1].args[0])
+
+    assert "processing_token" in final_statement
+    assert "failure_reason" in final_statement
+
+    session_context.__aexit__.assert_awaited_once()
 
 
 async def test_get_workspace_success(
@@ -693,6 +898,13 @@ async def test_recover_stale_pending_documents_returns_count(
     assert "documents.status" in statement
     assert "documents.updated_at" in statement
     assert "RETURNING documents.id" in statement
+
+    params = session.execute.await_args.args[0].compile().params
+
+    assert params["status"] == DocumentStatus.FAILED
+    assert params["processing_token"] is None
+    assert params["failure_reason"] is not None
+    assert params["updated_at"] is not None
 
 
 @pytest.mark.parametrize("failure_at", ["execute", "commit"])

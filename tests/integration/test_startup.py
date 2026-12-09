@@ -160,12 +160,12 @@ async def test_periodic_recovery_continues_after_database_error(
 
         async def wait_for_recovery() -> None:
             for _ in range(100):
-                if recovery_mock.await_count >= 2:
+                if recovery_mock.await_count >= 2 and "Document recovery completed" in caplog.text:
                     return
 
                 await asyncio.sleep(0.02)
 
-            pytest.fail("Periodic recovery did not retry after database error")
+            pytest.fail("Periodic recovery did not complete after database error")
 
         await asyncio.wait_for(wait_for_recovery(), timeout=3.0)
 

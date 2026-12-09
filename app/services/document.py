@@ -120,57 +120,122 @@ async def process_document(
     ai_service: AIService,
     storage: StorageBackend,
 ) -> None:
-    async with SessionLocal() as session:
-        document = await session.get(Document, document_id)
+    processing_token = uuid.uuid4()
 
-        if document is None or document.status != DocumentStatus.PENDING:
+    async with SessionLocal() as session:
+        statement = (
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.status == DocumentStatus.PENDING,
+                Document.processing_token.is_(None),
+            )
+            .values(
+                processing_token=processing_token,
+                updated_at=datetime.now(UTC),
+            )
+            .returning(
+                Document.workspace_id,
+                Document.filename,
+                Document.file_path,
+            )
+        )
+
+        result = await session.execute(statement)
+        document = result.mappings().one_or_none()
+        await session.commit()
+
+        if document is None:
             return
 
-        await _ingest_document(session, document, ai_service, storage)
+        await _ingest_document(
+            session=session,
+            document_id=document_id,
+            workspace_id=document["workspace_id"],
+            filename=document["filename"],
+            file_path=document["file_path"],
+            processing_token=processing_token,
+            ai_service=ai_service,
+            storage=storage,
+        )
 
 
 async def _ingest_document(
     session: AsyncSession,
-    document: Document,
+    document_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    filename: str,
+    file_path: str,
+    processing_token: uuid.UUID,
     ai_service: AIService,
     storage: StorageBackend,
 ) -> None:
-    document_id = document.id
+    failure_reason: str | None = None
 
     try:
-        file_content = await storage.read(document.file_path)
+        file_content = await storage.read(file_path)
 
         with tempfile.TemporaryDirectory(prefix="ai-knowledge-copilot-") as temp_dir:
-            suffix = Path(document.filename).suffix.lower()
+            suffix = Path(filename).suffix.lower()
             temp_path = Path(temp_dir) / f"document{suffix}"
 
             await asyncio.to_thread(temp_path.write_bytes, file_content)
 
             await ai_service.ingest_document(
                 document_id=document_id,
-                workspace_id=document.workspace_id,
+                workspace_id=workspace_id,
                 file_path=temp_path,
-                filename=document.filename,
+                filename=filename,
             )
 
     except Exception as exc:
         logger.exception("Document ingestion failed for %s", document_id)
 
-        document.status = DocumentStatus.FAILED
-        document.failure_reason = "Document processing failed"
+        failure_reason = "Document processing failed"
 
         if isinstance(exc, DocumentParsingError):
-            document.failure_reason = str(exc)[:255]
+            failure_reason = str(exc)[:255]
+
+        status = DocumentStatus.FAILED
 
     else:
-        document.status = DocumentStatus.PROCESSED
-        document.failure_reason = None
+        status = DocumentStatus.PROCESSED
+
+    statement = (
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.status == DocumentStatus.PENDING,
+            Document.processing_token == processing_token,
+        )
+        .values(
+            status=status,
+            failure_reason=failure_reason,
+            processing_token=None,
+            updated_at=datetime.now(UTC),
+        )
+    )
 
     try:
+        statement = statement.returning(Document.id)
+
+        result = await session.execute(statement)
+        updated_document_id = result.scalar_one_or_none()
+
         await session.commit()
+
+        if updated_document_id is None:
+            logger.info(
+                "Skipping stale processing result for document %s",
+                document_id,
+            )
+
     except Exception:
         await session.rollback()
-        logger.exception("Failed to save ingestion result for document %s", document_id)
+        logger.exception(
+            "Failed to save ingestion result for document %s",
+            document_id,
+        )
         raise
 
 
@@ -195,6 +260,8 @@ async def retry_document(
 
         document.status = DocumentStatus.PENDING
         document.failure_reason = None
+        document.processing_token = None
+        document.updated_at = datetime.now(UTC)
 
         await session.flush()
         await session.refresh(document)
@@ -346,6 +413,8 @@ async def recover_stale_pending_documents(
         .values(
             status=DocumentStatus.FAILED,
             failure_reason=failure_reason,
+            processing_token=None,
+            updated_at=datetime.now(UTC),
         )
         .returning(Document.id)
     )
