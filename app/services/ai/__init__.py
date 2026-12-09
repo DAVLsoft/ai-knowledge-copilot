@@ -1,4 +1,4 @@
-"""AI/RAG service: contract, schemas, extractors, chunker, embeddings, pgvector service, and stub.
+"""AI/RAG service: contract, schemas, extractors, chunker, embeddings, prompting, LLM, and pgvector.
 
 Routes should import from here and depend on `AIServiceDep` (app.api.deps).
 """
@@ -19,6 +19,7 @@ from app.services.ai.exceptions import (
     DocumentParsingError,
     EmbeddingServiceError,
     LLMGenerationError,
+    LLMRateLimitError,
     LLMTimeoutError,
 )
 from app.services.ai.extractors import (
@@ -34,12 +35,26 @@ from app.services.ai.extractors import (
     normalize_text,
 )
 from app.services.ai.interface import AIService
+from app.services.ai.llm import DeterministicLLMProvider, GeminiLLMProvider, LLMProvider
+from app.services.ai.prompting import (
+    NO_RELEVANT_CONTEXT_ANSWER,
+    STRICT_GROUNDING_SYSTEM_INSTRUCTION,
+    AssembledPrompt,
+    assemble_grounded_prompt,
+    bound_chat_history,
+    extract_inline_indices,
+    format_numbered_chunks,
+    map_cited_chunks,
+    resolve_grounded_answer,
+    strip_invalid_inline_citations,
+)
 from app.services.ai.retrieval import WorkspaceRetriever, deduplicate, shingles, text_overlap
 from app.services.ai.schemas import (
     ChatMessage,
     ChatRole,
     DocumentChunk,
     IngestionResult,
+    LLMGenerationResult,
     RetrievedChunk,
     SourceCitation,
     TextChunk,
@@ -50,14 +65,18 @@ from app.services.ai.stub import StubAIService
 
 __all__ = [
     "EXTRACTOR_REGISTRY",
+    "NO_RELEVANT_CONTEXT_ANSWER",
+    "STRICT_GROUNDING_SYSTEM_INSTRUCTION",
     "SUPPORTED_EXTENSIONS",
     "AIConfigurationError",
     "AIService",
     "AIServiceError",
+    "AssembledPrompt",
     "BatchedEmbeddingService",
     "ChatMessage",
     "ChatRole",
     "DeterministicEmbeddingProvider",
+    "DeterministicLLMProvider",
     "DocumentChunk",
     "DocumentParsingError",
     "DocxExtractor",
@@ -66,8 +85,12 @@ __all__ = [
     "EmbeddingTaskType",
     "ExtractedSegment",
     "GeminiEmbeddingProvider",
+    "GeminiLLMProvider",
     "IngestionResult",
     "LLMGenerationError",
+    "LLMGenerationResult",
+    "LLMProvider",
+    "LLMRateLimitError",
     "LLMTimeoutError",
     "PdfExtractor",
     "PgVectorAIService",
@@ -81,13 +104,20 @@ __all__ = [
     "TransientEmbeddingError",
     "WorkspaceAnswer",
     "WorkspaceRetriever",
+    "assemble_grounded_prompt",
+    "bound_chat_history",
     "count_tokens",
     "deduplicate",
     "extract_document",
+    "extract_inline_indices",
     "extract_segments_from_bytes",
+    "format_numbered_chunks",
     "l2_normalize",
+    "map_cited_chunks",
     "normalize_text",
+    "resolve_grounded_answer",
     "shingles",
+    "strip_invalid_inline_citations",
     "text_overlap",
     "tokenize",
 ]

@@ -78,3 +78,13 @@ class WorkspaceAnswer(BaseModel):
 
     answer: str
     citations: list[SourceCitation] = Field(default_factory=list)
+
+
+class LLMGenerationResult(BaseModel):
+    """Structured output returned by an `LLMProvider` before citation index resolution."""
+
+    model_config = ConfigDict(frozen=True)
+
+    answer: str
+    cited_indices: list[int] = Field(default_factory=list)
+    grounded: bool = True
