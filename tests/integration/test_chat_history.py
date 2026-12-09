@@ -9,9 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
+from app.models.chat_session import ChatSession
 from app.models.workspace import Workspace
 from app.services.ai import ChatMessage, ChatRole, StubAIService
 from app.services.auth import create_auth_session
+from app.services.chat_session import create_chat_session
 from tests.integration.factories import create_user
 
 
@@ -24,6 +26,7 @@ async def test_chat_persists_turns_and_sources_across_requests(
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.commit()
+    chat = await create_chat_session(db_session, workspace_id=workspace.id, user_id=owner.id)
 
     headers = {"Authorization": f"Bearer {tokens.access_token}"}
     chat_path = f"/api/v1/workspaces/{workspace.id}/chat"
@@ -33,8 +36,12 @@ async def test_chat_persists_turns_and_sources_across_requests(
         document_id=uuid4(), workspace_id=workspace.id, file_path=source, filename=source.name
     )
 
-    first = await client.post(chat_path, headers=headers, json={"question": "guide"})
-    second = await client.post(chat_path, headers=headers, json={"question": "intranet"})
+    first = await client.post(
+        chat_path, headers=headers, json={"chat_id": str(chat.id), "question": "guide"}
+    )
+    second = await client.post(
+        chat_path, headers=headers, json={"chat_id": str(chat.id), "question": "intranet"}
+    )
     assert first.status_code == 200
     assert second.status_code == 200
     assert first.json()["citations"]
@@ -74,6 +81,10 @@ async def test_clear_history_preserves_workspace_and_other_histories(
 
     db_session.add_all([workspace, other_workspace])
     await db_session.commit()
+    chat = await create_chat_session(db_session, workspace_id=workspace.id, user_id=owner.id)
+    other_chat = await create_chat_session(
+        db_session, workspace_id=other_workspace.id, user_id=other.id
+    )
 
     headers = {"Authorization": f"Bearer {owner_tokens.access_token}"}
     other_headers = {"Authorization": f"Bearer {other_tokens.access_token}"}
@@ -81,10 +92,16 @@ async def test_clear_history_preserves_workspace_and_other_histories(
     other_path = f"/api/v1/workspaces/{other_workspace.id}/chat"
 
     assert (
-        await client.post(chat_path, headers=headers, json={"question": "Guide?"})
+        await client.post(
+            chat_path, headers=headers, json={"chat_id": str(chat.id), "question": "Guide?"}
+        )
     ).status_code == 200
     assert (
-        await client.post(other_path, headers=other_headers, json={"question": "Private?"})
+        await client.post(
+            other_path,
+            headers=other_headers,
+            json={"chat_id": str(other_chat.id), "question": "Private?"},
+        )
     ).status_code == 200
 
     for method in ("GET", "DELETE"):
@@ -107,7 +124,9 @@ async def test_clear_history_preserves_workspace_and_other_histories(
     assert other_history.status_code == 200
     assert len(other_history.json()) == 2
 
-    fresh = await client.post(chat_path, headers=headers, json={"question": "Start over"})
+    fresh = await client.post(
+        chat_path, headers=headers, json={"chat_id": str(chat.id), "question": "Start over"}
+    )
     assert fresh.status_code == 200
     assert "previous message(s)" not in fresh.json()["answer"]
 
@@ -124,10 +143,14 @@ async def test_chat_passes_latest_messages_in_chronological_order(
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.flush()
+    chat = ChatSession(workspace_id=workspace.id, user_id=owner.id, title="Engineering")
+    db_session.add(chat)
+    await db_session.flush()
     db_session.add_all(
         [
             WorkspaceChatMessage(
                 workspace_id=workspace.id,
+                chat_id=chat.id,
                 role=ChatMessageRole.USER if index % 2 == 0 else ChatMessageRole.ASSISTANT,
                 content=f"Message {index}",
             )
@@ -141,7 +164,7 @@ async def test_chat_passes_latest_messages_in_chronological_order(
     response = await client.post(
         f"/api/v1/workspaces/{workspace.id}/chat",
         headers={"Authorization": f"Bearer {tokens.access_token}"},
-        json={"question": "Latest?"},
+        json={"chat_id": str(chat.id), "question": "Latest?"},
     )
     assert response.status_code == 200
     ask.assert_awaited_once_with(
@@ -169,10 +192,13 @@ async def test_chat_history_rolls_back_when_commit_fails(
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.commit()
+    chat = await create_chat_session(db_session, workspace_id=workspace.id, user_id=owner.id)
     headers = {"Authorization": f"Bearer {tokens.access_token}"}
     chat_path = f"/api/v1/workspaces/{workspace.id}/chat"
     history_path = f"{chat_path}/history"
-    created = await client.post(chat_path, headers=headers, json={"question": "First question"})
+    created = await client.post(
+        chat_path, headers=headers, json={"chat_id": str(chat.id), "question": "First question"}
+    )
     assert created.status_code == 200
     before = await client.get(history_path, headers=headers)
     assert before.status_code == 200
@@ -189,7 +215,9 @@ async def test_chat_history_rolls_back_when_commit_fails(
         async with AsyncClient(transport=transport, base_url=client.base_url) as error_client:
             if method == "POST":
                 failed = await error_client.post(
-                    chat_path, headers=headers, json={"question": "Second question"}
+                    chat_path,
+                    headers=headers,
+                    json={"chat_id": str(chat.id), "question": "Second question"},
                 )
             else:
                 failed = await error_client.delete(history_path, headers=headers)
@@ -227,11 +255,12 @@ async def test_chat_rejects_invalid_question(
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.commit()
+    chat = await create_chat_session(db_session, workspace_id=workspace.id, user_id=owner.id)
 
     response = await client.post(
         f"/api/v1/workspaces/{workspace.id}/chat",
         headers={"Authorization": f"Bearer {tokens.access_token}"},
-        json={"question": question},
+        json={"chat_id": str(chat.id), "question": question},
     )
 
     assert response.status_code == 422
@@ -248,13 +277,14 @@ async def test_chat_accepts_question_at_maximum_length(
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
     await db_session.commit()
+    chat = await create_chat_session(db_session, workspace_id=workspace.id, user_id=owner.id)
 
     question = "x" * 4000
 
     response = await client.post(
         f"/api/v1/workspaces/{workspace.id}/chat",
         headers={"Authorization": f"Bearer {tokens.access_token}"},
-        json={"question": question},
+        json={"chat_id": str(chat.id), "question": question},
     )
 
     assert response.status_code == 200

@@ -11,22 +11,28 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.errors import UnauthorizedError
+from app.core.errors import NotFoundError, UnauthorizedError
 from app.core.security import decode_access_token
 from app.db.session import SessionLocal, get_session
 from app.models.document_chunk import EMBEDDING_DIMENSIONS
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
+from app.models.workspace import Workspace
 from app.services.ai import (
+    AIConfigurationError,
     AIService,
     BatchedEmbeddingService,
     DeterministicEmbeddingProvider,
+    DeterministicLLMProvider,
     EmbeddingProvider,
     GeminiEmbeddingProvider,
+    GeminiLLMProvider,
+    LLMProvider,
     PgVectorAIService,
 )
 from app.services.storage import LocalStorage, StorageBackend
 from app.services.user import get_user
+from app.services.workspace import get_owned_workspace
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
@@ -45,9 +51,10 @@ def get_storage() -> StorageBackend:
 def get_embedding_service() -> BatchedEmbeddingService:
     provider: EmbeddingProvider
     if settings.embedding_provider == "gemini":
-        api_key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else ""
+        if not settings.has_gemini_api_key or settings.gemini_api_key is None:
+            raise AIConfigurationError
         provider = GeminiEmbeddingProvider(
-            api_key=api_key,
+            api_key=settings.gemini_api_key.get_secret_value(),
             model=settings.gemini_embedding_model,
             dimensions=EMBEDDING_DIMENSIONS,
             base_url=settings.gemini_base_url,
@@ -66,10 +73,38 @@ def get_embedding_service() -> BatchedEmbeddingService:
 
 
 @lru_cache
+def get_llm_provider() -> LLMProvider:
+    if settings.embedding_provider == "gemini":
+        if not settings.has_gemini_api_key or settings.gemini_api_key is None:
+            raise AIConfigurationError
+        return GeminiLLMProvider(
+            api_key=settings.gemini_api_key.get_secret_value(),
+            model=settings.gemini_llm_model,
+            base_url=settings.gemini_base_url,
+            temperature=settings.llm_temperature,
+            max_output_tokens=settings.llm_max_output_tokens,
+            timeout_seconds=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
+            base_delay_seconds=settings.llm_retry_base_delay,
+        )
+    return DeterministicLLMProvider()
+
+
+@lru_cache
 def get_ai_service() -> AIService:
     # Stateless: sessions are opened per operation, so one instance serves all requests
     # and background ingestion tasks.
-    return PgVectorAIService(session_factory=SessionLocal, embedder=get_embedding_service())
+    return PgVectorAIService(
+        session_factory=SessionLocal,
+        embedder=get_embedding_service(),
+        llm=get_llm_provider(),
+        top_k=settings.retrieval_top_k,
+        min_similarity=settings.retrieval_min_similarity,
+        dedup_threshold=settings.retrieval_dedup_threshold,
+        candidate_multiplier=settings.retrieval_candidate_multiplier,
+        max_history_messages=settings.llm_max_history_messages,
+        max_history_chars=settings.llm_max_history_chars,
+    )
 
 
 StorageDep = Annotated[StorageBackend, Depends(get_storage)]
@@ -123,3 +158,18 @@ async def get_current_user(auth: Annotated[AuthenticatedUser, Depends(get_curren
 
 CurrentAuth = Annotated[AuthenticatedUser, Depends(get_current_auth)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def require_owned_workspace(
+    workspace_id: UUID, session: SessionDep, user: CurrentUser
+) -> Workspace:
+    workspace = await get_owned_workspace(
+        session=session, workspace_id=workspace_id, owner_id=user.id
+    )
+    if workspace is None:
+        raise NotFoundError("Workspace not found")
+
+    return workspace
+
+
+OwnedWorkspace = Annotated[Workspace, Depends(require_owned_workspace)]

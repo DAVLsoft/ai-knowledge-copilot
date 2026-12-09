@@ -53,6 +53,18 @@ class SourceCitation(BaseModel):
     score: float = Field(ge=0.0, le=1.0, description="Relevance, higher is better")
 
 
+class RetrievedChunk(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    chunk_id: UUID
+    workspace_id: UUID
+    document_id: UUID
+    filename: str
+    chunk_index: int = Field(ge=0)
+    page_number: int | None = Field(default=None, ge=1)
+    content: str
+    similarity: float = Field(ge=0.0, le=1.0, description="Cosine similarity, higher is better")
+
+
 class IngestionResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -66,3 +78,13 @@ class WorkspaceAnswer(BaseModel):
 
     answer: str
     citations: list[SourceCitation] = Field(default_factory=list)
+
+
+class LLMGenerationResult(BaseModel):
+    """Structured output returned by an `LLMProvider` before citation index resolution."""
+
+    model_config = ConfigDict(frozen=True)
+
+    answer: str
+    cited_indices: list[int] = Field(default_factory=list)
+    grounded: bool = True

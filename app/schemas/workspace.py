@@ -43,6 +43,10 @@ class WorkspaceRead(BaseModel):
     updated_at: datetime
 
 
+class WorkspaceListItem(WorkspaceRead):
+    documents_count: int
+
+
 class ChatRequest(BaseModel):
     question: Annotated[
         str,
@@ -52,6 +56,7 @@ class ChatRequest(BaseModel):
             max_length=4000,
         ),
     ]
+    chat_id: UUID
 
 
 class WorkspaceChatMessageRead(BaseModel):

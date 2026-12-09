@@ -6,10 +6,12 @@ from httpx import ASGITransport, AsyncClient
 
 from app.exception_handlers import register_exception_handlers
 from app.services.ai import (
+    AIConfigurationError,
     AIServiceError,
     DocumentParsingError,
     EmbeddingServiceError,
     LLMGenerationError,
+    LLMRateLimitError,
     LLMTimeoutError,
 )
 
@@ -17,6 +19,11 @@ from app.services.ai import (
 @pytest.mark.parametrize(
     ("error", "status", "detail"),
     [
+        (
+            AIConfigurationError(),
+            HTTPStatus.SERVICE_UNAVAILABLE,
+            "AI features require a valid GEMINI_API_KEY token to be configured",
+        ),
         (DocumentParsingError(), HTTPStatus.UNPROCESSABLE_ENTITY, "Document could not be parsed"),
         (
             DocumentParsingError("Document is empty"),
@@ -26,9 +33,23 @@ from app.services.ai import (
         (EmbeddingServiceError(), HTTPStatus.BAD_GATEWAY, "Embedding service is unavailable"),
         (LLMGenerationError(), HTTPStatus.BAD_GATEWAY, "Failed to generate an answer"),
         (LLMTimeoutError(), HTTPStatus.GATEWAY_TIMEOUT, "The AI model did not respond in time"),
+        (
+            LLMRateLimitError(),
+            HTTPStatus.TOO_MANY_REQUESTS,
+            "AI model rate limit exceeded; please try again shortly",
+        ),
         (AIServiceError(), HTTPStatus.INTERNAL_SERVER_ERROR, "Internal server error"),
     ],
-    ids=["parsing", "parsing-custom", "embedding", "llm", "llm-timeout", "base"],
+    ids=[
+        "missing-key",
+        "parsing",
+        "parsing-custom",
+        "embedding",
+        "llm",
+        "llm-timeout",
+        "llm-rate-limit",
+        "base",
+    ],
 )
 async def test_ai_errors_map_to_http_responses(
     error: AIServiceError, status: HTTPStatus, detail: str
@@ -50,3 +71,4 @@ async def test_ai_errors_map_to_http_responses(
 
 def test_timeout_is_also_a_generation_error() -> None:
     assert isinstance(LLMTimeoutError(), LLMGenerationError)
+    assert isinstance(LLMRateLimitError(), LLMGenerationError)

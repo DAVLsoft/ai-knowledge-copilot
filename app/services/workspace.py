@@ -1,5 +1,4 @@
 import logging
-from collections.abc import Sequence
 from typing import Literal
 from uuid import UUID
 
@@ -7,9 +6,13 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError
+from app.core.config import settings
+from app.core.errors import ConflictError, WorkspaceQuotaExceededError
 from app.models.document import Document
+from app.models.user import User
 from app.models.workspace import Workspace
+from app.schemas.pagination import WorkspaceListResponse
+from app.schemas.workspace import WorkspaceListItem, WorkspaceRead
 from app.services.storage import StorageBackend
 
 logger = logging.getLogger(__name__)
@@ -24,7 +27,7 @@ async def list_workspaces(
     search: str | None = None,
     sort_by: Literal["name", "created_at", "updated_at"] = "created_at",
     sort_order: Literal["asc", "desc"] = "asc",
-) -> tuple[Sequence[Workspace], int]:
+) -> WorkspaceListResponse:
     query = select(Workspace).where(Workspace.owner_id == owner_id)
 
     term = (search or "").strip()
@@ -34,7 +37,7 @@ async def list_workspaces(
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
 
     if offset >= total:
-        return [], total
+        return WorkspaceListResponse(items=[], total=total, limit=limit, offset=offset)
 
     sort_columns = {
         "name": Workspace.name,
@@ -45,11 +48,29 @@ async def list_workspaces(
     sort_column = sort_columns[sort_by]
     ordering = sort_column.desc() if sort_order == "desc" else sort_column.asc()
 
-    result = await session.scalars(
-        query.order_by(ordering, Workspace.id).offset(offset).limit(limit)
+    documents_count = (
+        select(func.count(Document.id))
+        .where(Document.workspace_id == Workspace.id)
+        .correlate(Workspace)
+        .scalar_subquery()
+        .label("documents_count")
     )
 
-    return result.all(), total
+    result = await session.execute(
+        query.add_columns(documents_count)
+        .order_by(ordering, Workspace.id)
+        .offset(offset)
+        .limit(limit)
+    )
+
+    items = [
+        WorkspaceListItem(
+            **WorkspaceRead.model_validate(workspace).model_dump(), documents_count=count
+        )
+        for workspace, count in result.all()
+    ]
+
+    return WorkspaceListResponse(items=items, total=total, limit=limit, offset=offset)
 
 
 async def create_workspace(
@@ -58,14 +79,31 @@ async def create_workspace(
     name: str,
     owner_id: UUID,
 ) -> Workspace:
-    workspace = Workspace(name=name, owner_id=owner_id)
-
     try:
+        await session.execute(select(User.id).where(User.id == owner_id).with_for_update())
+
+        workspace_count = (
+            await session.scalar(
+                select(func.count()).select_from(Workspace).where(Workspace.owner_id == owner_id)
+            )
+            or 0
+        )
+
+        if workspace_count >= settings.workspace_max_per_user:
+            raise WorkspaceQuotaExceededError("Workspace limit reached")
+
+        workspace = Workspace(name=name, owner_id=owner_id)
+
         session.add(workspace)
         await session.commit()
+
     except IntegrityError as exc:
         await session.rollback()
         raise ConflictError("A workspace with this name already exists") from exc
+
+    except Exception:
+        await session.rollback()
+        raise
 
     await session.refresh(workspace)
 

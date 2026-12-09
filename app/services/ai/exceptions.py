@@ -4,6 +4,8 @@ from app.core.errors import (
     AppError,
     BadGatewayError,
     GatewayTimeoutError,
+    RateLimitExceededError,
+    ServiceUnavailableError,
     UnprocessableEntityError,
 )
 
@@ -13,6 +15,10 @@ class AIServiceError(AppError):
 
     def __init__(self, message: str | None = None) -> None:
         super().__init__(message or self.default_message)
+
+
+class AIConfigurationError(AIServiceError, ServiceUnavailableError):
+    default_message = "AI features require a valid GEMINI_API_KEY token to be configured"
 
 
 class DocumentParsingError(AIServiceError, UnprocessableEntityError):
@@ -29,3 +35,7 @@ class LLMGenerationError(AIServiceError, BadGatewayError):
 
 class LLMTimeoutError(GatewayTimeoutError, LLMGenerationError):
     default_message = "The AI model did not respond in time"
+
+
+class LLMRateLimitError(RateLimitExceededError, LLMGenerationError):
+    default_message = "AI model rate limit exceeded; please try again shortly"

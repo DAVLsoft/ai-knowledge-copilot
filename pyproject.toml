@@ -103,6 +103,7 @@ addopts = "-ra --strict-markers --cov --cov-report=term-missing --cov-report=htm
 [tool.coverage.run]
 source = ["app"]
 branch = true
+concurrency = ["greenlet", "thread"]
 
 [tool.coverage.report]
 show_missing = true
