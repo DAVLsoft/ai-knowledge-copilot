@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.db.session import get_session
 from app.main import create_app
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
+from app.models.chat_session import ChatSession
 from app.models.document import Document, DocumentStatus
 from app.models.document_chunk import DocumentChunk
 from app.models.workspace import Workspace
@@ -128,8 +129,13 @@ async def test_delete_workspace_cleans_up_related_data(
     storage_key = document.file_path
     await fake_storage.save(storage_key, b"Test document")
 
+    chat = ChatSession(workspace_id=workspace.id, user_id=owner.id, title="Reports")
+    db_session.add(chat)
+    await db_session.flush()
+
     message = WorkspaceChatMessage(
         workspace_id=workspace.id,
+        chat_id=chat.id,
         role=ChatMessageRole.USER,
         content="Test message",
         sources=[],
@@ -405,6 +411,10 @@ async def test_chat_switches_between_owned_workspaces_and_rejects_foreign_worksp
     second = Workspace(name="HR", owner_id=owner.id)
     foreign = Workspace(name="Private", owner_id=other.id)
     db_session.add_all([first, second, foreign])
+    await db_session.flush()
+    first_chat = ChatSession(workspace_id=first.id, user_id=owner.id, title="Engineering")
+    second_chat = ChatSession(workspace_id=second.id, user_id=owner.id, title="HR")
+    db_session.add_all([first_chat, second_chat])
     await db_session.commit()
 
     headers = {"Authorization": f"Bearer {tokens.access_token}"}
@@ -418,7 +428,9 @@ async def test_chat_switches_between_owned_workspaces_and_rejects_foreign_worksp
     )
 
     first_response = await client.post(
-        f"/api/v1/workspaces/{first.id}/chat", headers=headers, json={"question": "  guide  "}
+        f"/api/v1/workspaces/{first.id}/chat",
+        headers=headers,
+        json={"chat_id": str(first_chat.id), "question": "  guide  "},
     )
     assert first_response.status_code == 200
     first_body = first_response.json()
@@ -435,14 +447,18 @@ async def test_chat_switches_between_owned_workspaces_and_rejects_foreign_worksp
     ]
 
     second_response = await client.post(
-        f"/api/v1/workspaces/{second.id}/chat", headers=headers, json={"question": "guide"}
+        f"/api/v1/workspaces/{second.id}/chat",
+        headers=headers,
+        json={"chat_id": str(second_chat.id), "question": "guide"},
     )
     assert second_response.status_code == 200
     assert second_response.json()["citations"] == []
 
     for workspace_id in (foreign.id, uuid4()):
         response = await client.post(
-            f"/api/v1/workspaces/{workspace_id}/chat", headers=headers, json={"question": "Guide?"}
+            f"/api/v1/workspaces/{workspace_id}/chat",
+            headers=headers,
+            json={"chat_id": str(first_chat.id), "question": "Guide?"},
         )
         assert response.status_code == 404
         assert response.json() == {"detail": "Workspace not found"}
@@ -459,11 +475,15 @@ async def test_chat_rejects_unauthenticated_and_invalid_requests(
     headers = {"Authorization": f"Bearer {tokens.access_token}"}
     path = f"/api/v1/workspaces/{uuid4()}/chat"
 
-    unauthenticated = await client.post(path, json={"question": "Guide?"})
+    unauthenticated = await client.post(path, json={"chat_id": str(uuid4()), "question": "Guide?"})
     assert unauthenticated.status_code == 401
 
-    invalid = await client.post(path, headers=headers, json={"question": "   "})
+    invalid = await client.post(
+        path, headers=headers, json={"chat_id": str(uuid4()), "question": "   "}
+    )
     assert invalid.status_code == 422
+    missing_chat_id = await client.post(path, headers=headers, json={"question": "Guide?"})
+    assert missing_chat_id.status_code == 422
     assert fake_ai.queries == []
 
 
@@ -475,6 +495,9 @@ async def test_owned_workspace_chat_returns_504_when_ai_times_out(
 
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     db_session.add(workspace)
+    await db_session.flush()
+    chat = ChatSession(workspace_id=workspace.id, user_id=owner.id, title="Engineering")
+    db_session.add(chat)
     await db_session.commit()
 
     fake_ai.failure = LLMTimeoutError()
@@ -482,7 +505,7 @@ async def test_owned_workspace_chat_returns_504_when_ai_times_out(
     response = await client.post(
         f"/api/v1/workspaces/{workspace.id}/chat",
         headers={"Authorization": f"Bearer {tokens.access_token}"},
-        json={"question": "Guide?"},
+        json={"chat_id": str(chat.id), "question": "Guide?"},
     )
     assert response.status_code == 504
     assert response.json() == {"detail": "The AI model did not respond in time"}
