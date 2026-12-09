@@ -27,9 +27,18 @@ async def hash_password(password: str) -> str:
 
 
 async def verify_password(password: str, hashed_password: str) -> bool:
-    return await run_in_threadpool(
-        bcrypt.checkpw, password.encode("utf-8"), hashed_password.encode("ascii")
-    )
+    password_bytes = password.encode("utf-8")
+    if len(password_bytes) > 72:
+        return False
+
+    try:
+        return await run_in_threadpool(
+            bcrypt.checkpw,
+            password_bytes,
+            hashed_password.encode("ascii"),
+        )
+    except ValueError:
+        return False
 
 
 def create_access_token(user_id: UUID, session_id: UUID) -> str:
