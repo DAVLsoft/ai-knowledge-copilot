@@ -229,6 +229,7 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
 ) -> None:
     owner = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=owner.id)
+    chat = ChatSession(workspace_id=workspace.id, user_id=owner.id, title="Reports")
 
     documents = [
         Document(
@@ -240,7 +241,7 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
         for index in range(2)
     ]
 
-    db_session.add_all(documents)
+    db_session.add_all([chat, *documents])
     await db_session.flush()
 
     chunks = [
@@ -258,6 +259,7 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
     messages = [
         WorkspaceChatMessage(
             workspace_id=workspace.id,
+            chat_id=chat.id,
             role=ChatMessageRole.USER,
             content=f"Message {index}",
             sources=[],
