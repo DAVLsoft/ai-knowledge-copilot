@@ -96,6 +96,7 @@ asyncio_default_test_loop_scope = "session"
 markers = [
     "unit: no DB or network (auto-applied to tests/unit)",
     "integration: needs PostgreSQL (auto-applied to tests/integration)",
+    "rag: curated RAG retrieval and grounding evaluation (auto-applied to tests/rag)",
 ]
 addopts = "-ra --strict-markers --cov --cov-report=term-missing --cov-report=html --cov-report=xml"
 

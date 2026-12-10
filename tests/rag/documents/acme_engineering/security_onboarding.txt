@@ -1,0 +1,6 @@
+Acme Engineering Security Onboarding Guide
+
+New engineers must enroll a hardware security key or TOTP MFA token on day one.
+Production VPC access requires an approved WireGuard VPN configuration and SSH certificates.
+Company laptops enforce full-disk encryption using FileVault on macOS or LUKS on Linux.
+Service account tokens rotate every 90 days.

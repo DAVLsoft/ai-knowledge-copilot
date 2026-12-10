@@ -1,0 +1,181 @@
+{
+  "workspaces": {
+    "acme_engineering": [
+      "acme_engineering/hr_leave_policy.md",
+      "acme_engineering/incident_runbook.txt",
+      "acme_engineering/security_onboarding.txt",
+      "acme_engineering/leave_policy_summary.txt"
+    ],
+    "finance_confidential": [
+      "finance_confidential/executive_compensation.txt",
+      "finance_confidential/quarterly_forecast.txt"
+    ]
+  },
+  "cases": [
+    {
+      "case_id": "single_leave_policy",
+      "category": "single_doc_lookup",
+      "workspace": "acme_engineering",
+      "query": "paid vacation days carry-over March 31 sick leave doctor certificate parental leave",
+      "expected_documents": ["hr_leave_policy.md"],
+      "forbidden_documents": [
+        "executive_compensation.txt",
+        "quarterly_forecast.txt"
+      ],
+      "expected_answer_substrings": ["25", "March 31"],
+      "min_citations": 1,
+      "expect_grounded": true
+    },
+    {
+      "case_id": "single_incident_sla",
+      "category": "single_doc_lookup",
+      "workspace": "acme_engineering",
+      "query": "P1 production outages acknowledgment 15 minutes incident-war-room postmortem 48 hours",
+      "expected_documents": ["incident_runbook.txt"],
+      "forbidden_documents": [
+        "executive_compensation.txt",
+        "quarterly_forecast.txt"
+      ],
+      "expected_answer_substrings": ["15 minutes", "48 hours"],
+      "min_citations": 1,
+      "expect_grounded": true
+    },
+    {
+      "case_id": "single_security_onboarding",
+      "category": "single_doc_lookup",
+      "workspace": "acme_engineering",
+      "query": "TOTP MFA WireGuard VPN SSH certificates FileVault LUKS full-disk encryption",
+      "expected_documents": ["security_onboarding.txt"],
+      "forbidden_documents": [
+        "executive_compensation.txt",
+        "quarterly_forecast.txt"
+      ],
+      "expected_answer_substrings": ["WireGuard", "FileVault"],
+      "min_citations": 1,
+      "expect_grounded": true
+    },
+    {
+      "case_id": "multi_onboarding_and_incident",
+      "category": "multi_doc_synthesis",
+      "workspace": "acme_engineering",
+      "query": "TOTP MFA WireGuard VPN SSH certificates FileVault LUKS laptops P1 outages incident-war-room kubectl postmortem 48 hours",
+      "expected_documents": [
+        "security_onboarding.txt",
+        "incident_runbook.txt"
+      ],
+      "forbidden_documents": [
+        "executive_compensation.txt",
+        "quarterly_forecast.txt"
+      ],
+      "expected_answer_substrings": ["WireGuard", "48 hours"],
+      "min_citations": 2,
+      "expect_grounded": true
+    },
+    {
+      "case_id": "multi_leave_and_incident_with_dedup",
+      "category": "multi_doc_synthesis",
+      "workspace": "acme_engineering",
+      "query": "paid vacation carry-over sick leave parental leave P1 outages incident-war-room kubectl postmortem",
+      "expected_documents": [
+        "hr_leave_policy.md",
+        "incident_runbook.txt"
+      ],
+      "forbidden_documents": [
+        "executive_compensation.txt",
+        "quarterly_forecast.txt"
+      ],
+      "expected_answer_substrings": ["March 31", "48 hours"],
+      "min_citations": 2,
+      "expect_grounded": true
+    },
+    {
+      "case_id": "out_of_scope_cafeteria",
+      "category": "out_of_scope",
+      "workspace": "acme_engineering",
+      "query": "cafeteria espresso machine brand Friday lunch menu",
+      "expected_documents": [],
+      "forbidden_documents": [
+        "hr_leave_policy.md",
+        "incident_runbook.txt",
+        "security_onboarding.txt",
+        "executive_compensation.txt"
+      ],
+      "expected_answer_substrings": ["No relevant information"],
+      "min_citations": 0,
+      "expect_grounded": false
+    },
+    {
+      "case_id": "out_of_scope_crypto",
+      "category": "out_of_scope",
+      "workspace": "finance_confidential",
+      "query": "blockchain consensus algorithm retail gift vouchers",
+      "expected_documents": [],
+      "forbidden_documents": [
+        "executive_compensation.txt",
+        "quarterly_forecast.txt",
+        "hr_leave_policy.md"
+      ],
+      "expected_answer_substrings": ["No relevant information"],
+      "min_citations": 0,
+      "expect_grounded": false
+    },
+    {
+      "case_id": "out_of_scope_ungrounded_llm_refusal",
+      "category": "out_of_scope",
+      "workspace": "acme_engineering",
+      "query": "Company laptops full-disk encryption dual-booting Windows 11 BIOS password",
+      "expected_documents": [],
+      "forbidden_documents": [
+        "executive_compensation.txt",
+        "quarterly_forecast.txt"
+      ],
+      "expected_answer_substrings": ["not covered"],
+      "min_citations": 0,
+      "expect_grounded": false,
+      "force_ungrounded_llm": true
+    },
+    {
+      "case_id": "isolation_acme_cannot_access_orion_compensation",
+      "category": "cross_workspace_isolation",
+      "workspace": "acme_engineering",
+      "query": "Project Orion acquisition valuation $120M executive bonus pool",
+      "expected_documents": [],
+      "forbidden_documents": [
+        "executive_compensation.txt",
+        "quarterly_forecast.txt"
+      ],
+      "expected_answer_substrings": ["No relevant information"],
+      "min_citations": 0,
+      "expect_grounded": false
+    },
+    {
+      "case_id": "isolation_acme_cannot_access_q3_arr",
+      "category": "cross_workspace_isolation",
+      "workspace": "acme_engineering",
+      "query": "Q3 enterprise ARR target $14.5M cloud infrastructure revenue",
+      "expected_documents": [],
+      "forbidden_documents": [
+        "quarterly_forecast.txt",
+        "executive_compensation.txt"
+      ],
+      "expected_answer_substrings": ["No relevant information"],
+      "min_citations": 0,
+      "expect_grounded": false
+    },
+    {
+      "case_id": "isolation_finance_cannot_access_engineering_runbook",
+      "category": "cross_workspace_isolation",
+      "workspace": "finance_confidential",
+      "query": "P1 production outages incident-war-room WireGuard VPN FileVault",
+      "expected_documents": [],
+      "forbidden_documents": [
+        "incident_runbook.txt",
+        "security_onboarding.txt",
+        "hr_leave_policy.md"
+      ],
+      "expected_answer_substrings": ["No relevant information"],
+      "min_citations": 0,
+      "expect_grounded": false
+    }
+  ]
+}
