@@ -28,6 +28,7 @@ router = APIRouter(tags=["Documents"])
     "/workspaces/{workspace_id}/documents",
     status_code=status.HTTP_201_CREATED,
     response_model=DocumentRead,
+    responses=documented_errors(HTTPStatus.NOT_FOUND, HTTPStatus.CONFLICT),
 )
 async def upload_document(
     workspace_id: uuid.UUID,

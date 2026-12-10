@@ -2,13 +2,17 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.core.errors import ChatQuotaExceededError
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
 from app.services.ai import WorkspaceAnswer
-from app.services.chat_session import get_owned_chat_session
+from app.services.chat_session import DEFAULT_CHAT_TITLE, derive_chat_title, get_owned_chat_session
+
+TURN_MESSAGE_COUNT = 2
 
 
 async def list_messages(
@@ -36,6 +40,20 @@ async def list_recent_messages(
     return list(reversed(result.all()))
 
 
+async def ensure_chat_capacity(session: AsyncSession, *, chat_id: UUID) -> int:
+    message_count = (
+        await session.scalar(
+            select(func.count())
+            .select_from(WorkspaceChatMessage)
+            .where(WorkspaceChatMessage.chat_id == chat_id)
+        )
+        or 0
+    )
+    if message_count + TURN_MESSAGE_COUNT > settings.chat_max_messages:
+        raise ChatQuotaExceededError("Message limit reached for this chat")
+    return message_count
+
+
 async def save_turn(
     session: AsyncSession, *, chat_id: UUID, user_id: UUID, question: str, answer: WorkspaceAnswer
 ) -> None:
@@ -43,6 +61,9 @@ async def save_turn(
         chat = await get_owned_chat_session(
             session, chat_id=chat_id, user_id=user_id, for_update=True
         )
+        message_count = await ensure_chat_capacity(session, chat_id=chat.id)
+        if message_count == 0 and chat.title == DEFAULT_CHAT_TITLE:
+            chat.title = derive_chat_title(question)
         chat.updated_at = datetime.now(UTC)
         session.add_all(
             [
@@ -63,7 +84,7 @@ async def save_turn(
             ]
         )
         await session.commit()
-    except SQLAlchemyError:
+    except Exception:
         await session.rollback()
         raise
 

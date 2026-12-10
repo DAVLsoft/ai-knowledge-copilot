@@ -27,6 +27,7 @@ from app.services.ai import (
     PgVectorAIService,
 )
 from app.services.auth import create_auth_session
+from app.services.chat_session import create_chat_session
 from tests.integration.factories import create_user, create_workspace
 
 
@@ -135,9 +136,11 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     )
 
     # Seed 8 historical messages; service bounds prompt history to the most recent 4.
+    chat = await create_chat_session(db_session, workspace_id=ws_alice.id, user_id=alice.id)
     db_session.add_all(
         WorkspaceChatMessage(
             workspace_id=ws_alice.id,
+            chat_id=chat.id,
             role=ChatMessageRole.USER if idx % 2 == 0 else ChatMessageRole.ASSISTANT,
             content=f"Turn {idx}",
             sources=[],
@@ -170,7 +173,7 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     resp = await client.post(
         f"/api/v1/workspaces/{ws_alice.id}/chat",
         headers=headers,
-        json={"question": "How do vacation days and carry-over work?"},
+        json={"chat_id": str(chat.id), "question": "How do vacation days and carry-over work?"},
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -233,6 +236,8 @@ async def test_no_relevant_context_skips_llm_and_ungrounded_llm_returns_empty_so
     user = await create_user(db_session)
     ws_low = await create_workspace(db_session, owner_id=user.id, name="LowSim")
     ws_high = await create_workspace(db_session, owner_id=user.id, name="HighSim")
+    chat_low = await create_chat_session(db_session, workspace_id=ws_low.id, user_id=user.id)
+    chat_high = await create_chat_session(db_session, workspace_id=ws_high.id, user_id=user.id)
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, user)).access_token}"
     }
@@ -271,7 +276,7 @@ async def test_no_relevant_context_skips_llm_and_ungrounded_llm_returns_empty_so
     low_resp = await client.post(
         f"/api/v1/workspaces/{ws_low.id}/chat",
         headers=headers,
-        json={"question": "What is our Kubernetes budget?"},
+        json={"chat_id": str(chat_low.id), "question": "What is our Kubernetes budget?"},
     )
     assert low_resp.status_code == 200
     assert low_resp.json() == {"answer": NO_RELEVANT_CONTEXT_ANSWER, "citations": []}
@@ -281,7 +286,7 @@ async def test_no_relevant_context_skips_llm_and_ungrounded_llm_returns_empty_so
     ungrounded_resp = await client.post(
         f"/api/v1/workspaces/{ws_high.id}/chat",
         headers=headers,
-        json={"question": "What is our Kubernetes budget?"},
+        json={"chat_id": str(chat_high.id), "question": "What is our Kubernetes budget?"},
     )
     assert ungrounded_resp.status_code == 200
     assert ungrounded_resp.json() == {
@@ -308,6 +313,7 @@ async def test_chat_api_maps_gemini_llm_failures_to_http_errors_without_saving_p
 ) -> None:
     user = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=user.id)
+    chat = await create_chat_session(db_session, workspace_id=workspace.id, user_id=user.id)
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, user)).access_token}"
     }
@@ -350,7 +356,7 @@ async def test_chat_api_maps_gemini_llm_failures_to_http_errors_without_saving_p
         resp = await client.post(
             f"/api/v1/workspaces/{workspace.id}/chat",
             headers=headers,
-            json={"question": "Explain the architecture"},
+            json={"chat_id": str(chat.id), "question": "Explain the architecture"},
         )
 
     assert resp.status_code == expected_status

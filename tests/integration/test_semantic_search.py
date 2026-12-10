@@ -27,6 +27,7 @@ from app.services.ai import (
 )
 from app.services.ai.service import NO_RELEVANT_CONTEXT_ANSWER
 from app.services.auth import create_auth_session
+from app.services.chat_session import create_chat_session
 from tests.integration.factories import create_user, create_workspace
 
 
@@ -371,20 +372,28 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
 
     alice_doc = await ingest(ws_alice.id, "roadmap.txt", "Quarterly roadmap for the mobile team.")
     bob_doc = await ingest(ws_bob.id, "payroll.txt", "Payroll budget salaries executives.")
+    alice_session = await create_chat_session(
+        db_session, workspace_id=ws_alice.id, user_id=alice.id
+    )
+    bob_session = await create_chat_session(db_session, workspace_id=ws_bob.id, user_id=bob.id)
 
     alice_chat = f"/api/v1/workspaces/{ws_alice.id}/chat"
     bob_chat = f"/api/v1/workspaces/{ws_bob.id}/chat"
 
     # Bob's document is a perfect match, but Alice's workspace only has irrelevant content.
     leaked = await client.post(
-        alice_chat, headers=alice_headers, json={"question": "payroll budget salaries executives"}
+        alice_chat,
+        headers=alice_headers,
+        json={"chat_id": str(alice_session.id), "question": "payroll budget salaries executives"},
     )
     assert leaked.status_code == 200
     assert leaked.json()["citations"] == []
     assert leaked.json()["answer"] == NO_RELEVANT_CONTEXT_ANSWER
 
     relevant = await client.post(
-        alice_chat, headers=alice_headers, json={"question": "mobile team roadmap"}
+        alice_chat,
+        headers=alice_headers,
+        json={"chat_id": str(alice_session.id), "question": "mobile team roadmap"},
     )
     assert relevant.status_code == 200
     citations = relevant.json()["citations"]
@@ -392,11 +401,17 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     assert {c["document_id"] for c in citations} == {str(alice_doc)}
 
     forbidden = await client.post(
-        bob_chat, headers=alice_headers, json={"question": "payroll budget"}
+        bob_chat,
+        headers=alice_headers,
+        json={"chat_id": str(bob_session.id), "question": "payroll budget"},
     )
     assert forbidden.status_code == 404
 
-    own = await client.post(bob_chat, headers=bob_headers, json={"question": "payroll budget"})
+    own = await client.post(
+        bob_chat,
+        headers=bob_headers,
+        json={"chat_id": str(bob_session.id), "question": "payroll budget"},
+    )
     assert own.status_code == 200
     assert {c["document_id"] for c in own.json()["citations"]} == {str(bob_doc)}
 
@@ -408,7 +423,9 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     monkeypatch.setattr(settings, "gemini_api_key", None)
 
     missing_token = await client.post(
-        alice_chat, headers=alice_headers, json={"question": "mobile team roadmap"}
+        alice_chat,
+        headers=alice_headers,
+        json={"chat_id": str(alice_session.id), "question": "mobile team roadmap"},
     )
     assert missing_token.status_code == 503
     assert "GEMINI_API_KEY" in missing_token.json()["detail"]
