@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import get_ai_service
 from app.main import app
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
+from app.models.chat_session import ChatSession
 from app.models.document import Document, DocumentStatus
 from app.models.document_chunk import EMBEDDING_DIMENSIONS, DocumentChunk
 from app.services.ai import (
@@ -107,6 +108,13 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     bob = await create_user(db_session, email="bob@example.com", username="bob")
     ws_alice = await create_workspace(db_session, owner_id=alice.id, name="Alice")
     ws_bob = await create_workspace(db_session, owner_id=bob.id, name="Bob")
+    alice_chat = ChatSession(
+        workspace_id=ws_alice.id,
+        user_id=alice.id,
+        title="Grounded chat test",
+    )
+    db_session.add(alice_chat)
+    await db_session.flush()
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, alice)).access_token}"
     }
@@ -138,6 +146,7 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     db_session.add_all(
         WorkspaceChatMessage(
             workspace_id=ws_alice.id,
+            chat_id=alice_chat.id,
             role=ChatMessageRole.USER if idx % 2 == 0 else ChatMessageRole.ASSISTANT,
             content=f"Turn {idx}",
             sources=[],
@@ -170,7 +179,10 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     resp = await client.post(
         f"/api/v1/workspaces/{ws_alice.id}/chat",
         headers=headers,
-        json={"question": "How do vacation days and carry-over work?"},
+        json={
+            "chat_id": str(alice_chat.id),
+            "question": "How do vacation days and carry-over work?",
+        },
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -233,6 +245,19 @@ async def test_no_relevant_context_skips_llm_and_ungrounded_llm_returns_empty_so
     user = await create_user(db_session)
     ws_low = await create_workspace(db_session, owner_id=user.id, name="LowSim")
     ws_high = await create_workspace(db_session, owner_id=user.id, name="HighSim")
+    low_chat = ChatSession(
+        workspace_id=ws_low.id,
+        user_id=user.id,
+        title="Low similarity test",
+    )
+    high_chat = ChatSession(
+        workspace_id=ws_high.id,
+        user_id=user.id,
+        title="High similarity test",
+    )
+
+    db_session.add_all([low_chat, high_chat])
+    await db_session.flush()
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, user)).access_token}"
     }
@@ -271,7 +296,10 @@ async def test_no_relevant_context_skips_llm_and_ungrounded_llm_returns_empty_so
     low_resp = await client.post(
         f"/api/v1/workspaces/{ws_low.id}/chat",
         headers=headers,
-        json={"question": "What is our Kubernetes budget?"},
+        json={
+            "chat_id": str(low_chat.id),
+            "question": "What is our Kubernetes budget?",
+        },
     )
     assert low_resp.status_code == 200
     assert low_resp.json() == {"answer": NO_RELEVANT_CONTEXT_ANSWER, "citations": []}
@@ -281,7 +309,10 @@ async def test_no_relevant_context_skips_llm_and_ungrounded_llm_returns_empty_so
     ungrounded_resp = await client.post(
         f"/api/v1/workspaces/{ws_high.id}/chat",
         headers=headers,
-        json={"question": "What is our Kubernetes budget?"},
+        json={
+            "chat_id": str(high_chat.id),
+            "question": "What is our Kubernetes budget?",
+        },
     )
     assert ungrounded_resp.status_code == 200
     assert ungrounded_resp.json() == {
@@ -308,6 +339,13 @@ async def test_chat_api_maps_gemini_llm_failures_to_http_errors_without_saving_p
 ) -> None:
     user = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=user.id)
+    chat = ChatSession(
+        workspace_id=workspace.id,
+        user_id=user.id,
+        title="Gemini error test",
+    )
+    db_session.add(chat)
+    await db_session.flush()
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, user)).access_token}"
     }
@@ -350,7 +388,10 @@ async def test_chat_api_maps_gemini_llm_failures_to_http_errors_without_saving_p
         resp = await client.post(
             f"/api/v1/workspaces/{workspace.id}/chat",
             headers=headers,
-            json={"question": "Explain the architecture"},
+            json={
+                "chat_id": str(chat.id),
+                "question": "Explain the architecture",
+            },
         )
 
     assert resp.status_code == expected_status

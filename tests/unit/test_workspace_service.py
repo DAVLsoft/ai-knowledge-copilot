@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Literal, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -63,27 +64,37 @@ async def test_list_workspaces_with_sorting(
 ) -> None:
     session = make_session()
     owner_id = uuid4()
-    workspaces = [Workspace(name="Engineering", owner_id=owner_id)]
+    now = datetime.now(UTC)
+
+    workspace = Workspace(
+        id=uuid4(),
+        name="Engineering",
+        owner_id=owner_id,
+        created_at=now,
+        updated_at=now,
+    )
 
     session.scalar.return_value = 1
 
     query_result = MagicMock()
-    query_result.all.return_value = workspaces
-    session.scalars.return_value = query_result
+    query_result.all.return_value = [(workspace, 2)]
+    session.execute.return_value = query_result
 
-    items, total = await workspace_service.list_workspaces(
+    result = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=owner_id,
         sort_by=sort_by,
         sort_order=sort_order,
     )
 
-    assert items == workspaces
-    assert total == 1
+    assert len(result.items) == 1
+    assert result.items[0].name == "Engineering"
+    assert result.items[0].documents_count == 2
+    assert result.total == 1
 
     session.scalar.assert_awaited_once()
-    session.scalars.assert_awaited_once()
-    session.execute.assert_not_awaited()
+    session.execute.assert_awaited_once()
+    session.scalars.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -103,24 +114,28 @@ async def test_list_workspaces_search(
     owner_id = uuid4()
 
     session.scalar.return_value = expected_count
-    result = MagicMock()
-    result.all.return_value = []
-    session.scalars.return_value = result
 
-    items, total = await workspace_service.list_workspaces(
+    query_result = MagicMock()
+    query_result.all.return_value = []
+    session.execute.return_value = query_result
+
+    result = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=owner_id,
         search=search,
     )
 
-    assert items == []
-    assert total == expected_count
+    assert result.items == []
+    assert result.total == expected_count
+
     session.scalar.assert_awaited_once()
 
     if expected_count:
-        session.scalars.assert_awaited_once()
+        session.execute.assert_awaited_once()
     else:
-        session.scalars.assert_not_awaited()
+        session.execute.assert_not_awaited()
+
+    session.scalars.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -138,14 +153,19 @@ async def test_list_workspaces_returns_empty_page(
     session = make_session()
     session.scalar.return_value = total
 
-    items, result_total = await workspace_service.list_workspaces(
+    result = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=uuid4(),
         offset=offset,
     )
 
-    assert items == []
-    assert result_total == total
+    assert result.items == []
+    assert result.total == total
+    assert result.offset == offset
+    assert result.limit == 50
+
+    session.scalar.assert_awaited_once()
+    session.execute.assert_not_awaited()
     session.scalars.assert_not_awaited()
 
 
