@@ -29,6 +29,7 @@ from app.services.ai import (
     GeminiLLMProvider,
     LLMProvider,
     PgVectorAIService,
+    RecursiveTextChunker,
 )
 from app.services.storage import LocalStorage, StorageBackend
 from app.services.user import get_user
@@ -98,6 +99,10 @@ def get_ai_service() -> AIService:
         session_factory=SessionLocal,
         embedder=get_embedding_service(),
         llm=get_llm_provider(),
+        chunker=RecursiveTextChunker(
+            chunk_size=settings.chunk_size,
+            chunk_overlap=settings.chunk_overlap,
+        ),
         top_k=settings.retrieval_top_k,
         min_similarity=settings.retrieval_min_similarity,
         dedup_threshold=settings.retrieval_dedup_threshold,

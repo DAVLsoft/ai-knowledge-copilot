@@ -92,6 +92,8 @@ async def test_ensure_chat_capacity_reserves_room_for_a_full_turn(
 
 def test_limit_settings_defaults_and_validation() -> None:
     cfg = build_settings()
+    assert cfg.chunk_size == 256
+    assert cfg.chunk_overlap == 32
     assert cfg.workspace_max_documents == 10
     assert cfg.chat_max_per_workspace == 10
     assert cfg.chat_max_messages == 200
@@ -99,6 +101,8 @@ def test_limit_settings_defaults_and_validation() -> None:
     assert cfg.chat_rate_limit_window_seconds == 50
 
     for field, value in [
+        ("chunk_size", 0),
+        ("chunk_overlap", -1),
         ("workspace_max_documents", 0),
         ("chat_max_per_workspace", 0),
         ("chat_max_messages", 1),
@@ -107,3 +111,6 @@ def test_limit_settings_defaults_and_validation() -> None:
     ]:
         with pytest.raises(ValidationError):
             build_settings(**{field: value})
+
+    with pytest.raises(ValidationError, match="CHUNK_OVERLAP"):
+        build_settings(chunk_size=32, chunk_overlap=32)
