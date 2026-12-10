@@ -38,7 +38,7 @@ async def workspace_list(
     params: Annotated[WorkspaceListParams, Query()],
 ) -> WorkspaceListResponse:
     """List workspaces owned by the authenticated user."""
-    items, total = await workspace_service.list_workspaces(
+    return await workspace_service.list_workspaces(
         session=session,
         owner_id=user.id,
         search=params.search,
@@ -48,19 +48,13 @@ async def workspace_list(
         sort_order=params.sort_order,
     )
 
-    return WorkspaceListResponse(
-        items=[WorkspaceRead.model_validate(item) for item in items],
-        total=total,
-        limit=params.limit,
-        offset=params.offset,
-    )
-
 
 @router.post(
     "/{workspace_id}/chat",
     responses=documented_errors(
         HTTPStatus.BAD_REQUEST,
         HTTPStatus.NOT_FOUND,
+        HTTPStatus.TOO_MANY_REQUESTS,
         HTTPStatus.INTERNAL_SERVER_ERROR,
         HTTPStatus.BAD_GATEWAY,
         HTTPStatus.SERVICE_UNAVAILABLE,

@@ -43,6 +43,10 @@ class WorkspaceRead(BaseModel):
     updated_at: datetime
 
 
+class WorkspaceListItem(WorkspaceRead):
+    documents_count: int
+
+
 class ChatRequest(BaseModel):
     question: Annotated[
         str,

@@ -1,7 +1,7 @@
 """add document processing token
 
 Revision ID: ceb515965370
-Revises: 8334758507d5
+Revises: fad0fbde3950
 Create Date: 2026-12-09 07:58:44.539148+00:00
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "ceb515965370"
-down_revision: str | Sequence[str] | None = "7a1a8e65ed49"
+down_revision: str | Sequence[str] | None = "fad0fbde3950"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

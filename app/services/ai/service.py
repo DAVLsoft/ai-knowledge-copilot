@@ -1,4 +1,4 @@
-"""PostgreSQL + pgvector implementation of `AIService`."""
+"""PostgreSQL + pgvector + grounded LLM implementation of `AIService`."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -11,41 +11,49 @@ from app.services.ai.chunker import RecursiveTextChunker
 from app.services.ai.embeddings import BatchedEmbeddingService
 from app.services.ai.exceptions import DocumentParsingError
 from app.services.ai.extractors import extract_document
+from app.services.ai.llm import DeterministicLLMProvider, LLMProvider
+from app.services.ai.prompting import (
+    NO_RELEVANT_CONTEXT_ANSWER,
+    assemble_grounded_prompt,
+    resolve_grounded_answer,
+)
 from app.services.ai.retrieval import SessionFactory, WorkspaceRetriever, has_searchable_words
 from app.services.ai.schemas import (
     ChatMessage,
     IngestionResult,
     RetrievedChunk,
-    SourceCitation,
     WorkspaceAnswer,
 )
 
-NO_RELEVANT_CONTEXT_ANSWER = "No relevant information found in this workspace's documents."
-
 
 class PgVectorAIService:
-    """Persists chunk embeddings in PostgreSQL (`pgvector`) and queries them by cosine distance.
-
-    Opens its own short-lived session per operation, so it is safe to call from background
-    tasks that outlive the request-scoped session.
-    """
+    """Persists chunk embeddings in `pgvector` and grounds LLM answers in workspace context"""
 
     def __init__(
         self,
         session_factory: SessionFactory,
         embedder: BatchedEmbeddingService,
         *,
+        llm: LLMProvider | None = None,
         chunker: RecursiveTextChunker | None = None,
         top_k: int = 5,
         min_similarity: float = 0.55,
         dedup_threshold: float = 0.9,
         candidate_multiplier: int = 4,
         snippet_length: int = 200,
+        max_history_messages: int = 10,
+        max_history_chars: int = 6000,
     ) -> None:
         if snippet_length < 1:
             raise ValueError("snippet_length must be positive")
+        if max_history_messages < 0:
+            raise ValueError("max_history_messages must be non-negative")
+        if max_history_chars < 0:
+            raise ValueError("max_history_chars must be non-negative")
+
         self._session_factory = session_factory
         self._embedder = embedder
+        self._llm: LLMProvider = llm or DeterministicLLMProvider(snippet_length=snippet_length)
         self._chunker = chunker or RecursiveTextChunker()
         self.retriever = WorkspaceRetriever(
             session_factory,
@@ -56,6 +64,8 @@ class PgVectorAIService:
             candidate_multiplier=candidate_multiplier,
         )
         self.snippet_length = snippet_length
+        self.max_history_messages = max_history_messages
+        self.max_history_chars = max_history_chars
 
     @property
     def top_k(self) -> int:
@@ -122,12 +132,23 @@ class PgVectorAIService:
         query: str,
         chat_history: Sequence[ChatMessage] = (),
     ) -> WorkspaceAnswer:
-        # Only chunks of this workspace that pass the similarity threshold (deduplicated)
-        # are used; an empty context yields a "nothing found" answer instead of noise.
         context_chunks = await self.retriever.retrieve(workspace_id=workspace_id, query=query)
-        citations = [self._to_citation(chunk) for chunk in context_chunks]
-        return WorkspaceAnswer(
-            answer=self._format_answer(citations, chat_history), citations=citations
+        if not context_chunks:
+            return WorkspaceAnswer(answer=NO_RELEVANT_CONTEXT_ANSWER, citations=[])
+
+        prompt = assemble_grounded_prompt(
+            workspace_id=workspace_id,
+            query=query,
+            chunks=context_chunks,
+            chat_history=chat_history,
+            max_history_messages=self.max_history_messages,
+            max_history_chars=self.max_history_chars,
+        )
+        generation = await self._llm.generate(prompt)
+        return resolve_grounded_answer(
+            result=generation,
+            chunks=context_chunks,
+            snippet_length=self.snippet_length,
         )
 
     async def search_workspace(
@@ -138,7 +159,7 @@ class PgVectorAIService:
         top_k: int | None = None,
         min_similarity: float | None = None,
     ) -> list[RetrievedChunk]:
-        """Raw semantic search returning numbered-ready context chunks for LLM prompting."""
+        """Raw semantic search returning workspace-isolated context chunks."""
         return await self.retriever.retrieve(
             workspace_id=workspace_id,
             query=query,
@@ -146,23 +167,5 @@ class PgVectorAIService:
             min_similarity=min_similarity,
         )
 
-    def _to_citation(self, chunk: RetrievedChunk) -> SourceCitation:
-        return SourceCitation(
-            document_id=chunk.document_id,
-            filename=chunk.filename,
-            chunk_index=chunk.chunk_index,
-            page_number=chunk.page_number,
-            snippet=chunk.content[: self.snippet_length],
-            score=round(chunk.similarity, 4),
-        )
 
-    @staticmethod
-    def _format_answer(citations: list[SourceCitation], chat_history: Sequence[ChatMessage]) -> str:
-        context = f" Considered {len(chat_history)} previous message(s)." if chat_history else ""
-        if not citations:
-            return NO_RELEVANT_CONTEXT_ANSWER + context
-        top = citations[0]
-        return (
-            f"Found {len(citations)} relevant passage(s). "
-            f"Most relevant, from {top.filename}: {top.snippet}" + context
-        )
+__all__ = ["NO_RELEVANT_CONTEXT_ANSWER", "PgVectorAIService"]

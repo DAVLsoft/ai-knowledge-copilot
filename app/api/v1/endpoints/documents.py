@@ -28,6 +28,7 @@ router = APIRouter(tags=["Documents"])
     "/workspaces/{workspace_id}/documents",
     status_code=status.HTTP_201_CREATED,
     response_model=DocumentRead,
+    responses=documented_errors(HTTPStatus.REQUEST_ENTITY_TOO_LARGE),
 )
 async def upload_document(
     workspace_id: uuid.UUID,

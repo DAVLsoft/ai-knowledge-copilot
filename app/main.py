@@ -10,6 +10,7 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.db.session import SessionLocal, engine
 from app.exception_handlers import register_exception_handlers
+from app.middleware.upload_size import limit_upload_body
 from app.services.document import recover_stale_pending_documents
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,8 @@ def create_app() -> FastAPI:
         redoc_url=None,
         lifespan=lifespan,
     )
+
+    app.add_middleware(limit_upload_body)
 
     if settings.backend_cors_origins:
         app.add_middleware(

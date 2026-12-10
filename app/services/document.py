@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import tempfile
 import uuid
@@ -23,6 +24,7 @@ from app.db.session import SessionLocal
 from app.models.document import Document, DocumentStatus
 from app.models.workspace import Workspace
 from app.services.ai import SUPPORTED_EXTENSIONS, AIService, DocumentParsingError
+from app.services.ai.extractors import extract_segments_from_bytes
 from app.services.storage import StorageBackend
 
 logger = logging.getLogger(__name__)
@@ -31,16 +33,21 @@ MAX_FILE_SIZE = 10 * 1024 * 1024
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 
-async def _read_upload(file: UploadFile) -> bytes:
+async def _read_upload(file: UploadFile) -> tuple[bytes, str]:
     content = bytearray()
+    digest = hashlib.sha256()
 
-    while chunk := await file.read(UPLOAD_CHUNK_SIZE):
+    while chunk := await file.read(min(UPLOAD_CHUNK_SIZE, MAX_FILE_SIZE - len(content) + 1)):
         if len(content) + len(chunk) > MAX_FILE_SIZE:
             raise FileTooLargeError("File size exceeds the maximum allowed size of 10 MB")
 
+        digest.update(chunk)
         content.extend(chunk)
 
-    return bytes(content)
+    if not content:
+        raise DocumentParsingError("Document is empty")
+
+    return bytes(content), digest.hexdigest()
 
 
 async def create_document(
@@ -68,9 +75,19 @@ async def create_document(
                 f"Unsupported file format. Allowed formats: {allowed_formats}"
             )
 
-        content = await _read_upload(file)
+        content, sha256_hash = await _read_upload(file)
+        filename = file.filename or "unnamed"
+        await asyncio.to_thread(extract_segments_from_bytes, content, filename)
 
         storage_key = f"documents/{uuid.uuid4()}{file_extension}"
+        document = Document(
+            workspace_id=workspace.id,
+            filename=filename,
+            file_path=storage_key,
+            file_size_bytes=len(content),
+            sha256_hash=sha256_hash,
+            status=DocumentStatus.PENDING,
+        )
 
         try:
             await storage.save(storage_key, content)
@@ -83,13 +100,6 @@ async def create_document(
                     storage_key,
                 )
             raise
-
-        document = Document(
-            workspace_id=workspace.id,
-            filename=file.filename or "unnamed",
-            file_path=storage_key,
-            status=DocumentStatus.PENDING,
-        )
 
         try:
             session.add(document)

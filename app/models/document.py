@@ -2,7 +2,7 @@ import uuid
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Enum, ForeignKey, String, Uuid
+from sqlalchemy import BigInteger, Enum, ForeignKey, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
@@ -40,6 +40,8 @@ class Document(TimestampMixin, Base):
         String(1024),
         nullable=False,
     )
+    file_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    sha256_hash: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(
             DocumentStatus,

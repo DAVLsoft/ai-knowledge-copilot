@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field
 
 from app.schemas.document import DocumentRead
-from app.schemas.workspace import WorkspaceRead
+from app.schemas.workspace import WorkspaceListItem
 
 
 class PaginationMetadata(BaseModel):
@@ -11,7 +11,7 @@ class PaginationMetadata(BaseModel):
 
 
 class WorkspaceListResponse(PaginationMetadata):
-    items: list[WorkspaceRead]
+    items: list[WorkspaceListItem]
 
 
 class DocumentListResponse(PaginationMetadata):
