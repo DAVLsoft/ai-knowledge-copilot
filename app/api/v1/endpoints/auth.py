@@ -9,7 +9,7 @@ from app.core.config import settings
 from app.core.errors import UnauthorizedError
 from app.exception_handlers import documented_errors
 from app.models.user import User
-from app.schemas.auth import LoginRead, RegisterRequest, TokenRead
+from app.schemas.auth import LoginRead, Password, RegisterRequest, TokenRead
 from app.schemas.user import UserRead
 from app.services.auth import (
     authenticate_user,
@@ -30,8 +30,8 @@ refresh_cookie_scheme = APIKeyCookie(
 class LoginForm:
     def __init__(
         self,
-        username: str = Form(),
-        password: str = Form(),
+        username: Annotated[str, Form()],
+        password: Annotated[Password, Form()],
     ):
         self.username = username
         self.password = password
@@ -116,7 +116,7 @@ async def login(
     user = await authenticate_user(
         session,
         form_data.username,
-        form_data.password,
+        form_data.password.get_secret_value(),
     )
 
     token_pair = await create_auth_session(session, user)

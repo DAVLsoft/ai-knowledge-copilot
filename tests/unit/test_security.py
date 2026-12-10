@@ -1,10 +1,14 @@
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 
+import bcrypt
 import jwt
 import pytest
 from jwt.exceptions import InvalidTokenError
+from pydantic import SecretStr
 
+from app.api.v1.endpoints.auth import LoginForm
 from app.core.config import settings
 from app.core.security import (
     ALGORITHM,
@@ -21,6 +25,34 @@ async def test_password_hash_roundtrip() -> None:
     assert hashed != "S3cure-pass-123"
     assert await verify_password("S3cure-pass-123", hashed)
     assert not await verify_password("other", hashed)
+
+
+@pytest.mark.parametrize("password", ["x" * 72, "\U0001f512" * 18], ids=["ascii", "unicode"])
+async def test_verify_password_accepts_exact_byte_limit(password: str) -> None:
+    assert await verify_password(password, await hash_password(password))
+
+
+@pytest.mark.parametrize("password", ["x" * 73, "\U0001f512" * 19], ids=["ascii", "unicode"])
+async def test_verify_password_rejects_oversized_input_before_bcrypt(
+    password: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkpw = Mock()
+    monkeypatch.setattr(bcrypt, "checkpw", checkpw)
+
+    assert not await verify_password(password, "unused-hash")
+    checkpw.assert_not_called()
+
+
+async def test_verify_password_rejects_invalid_bcrypt_hash() -> None:
+    assert not await verify_password("test-input", "invalid-hash")
+
+
+def test_login_form_keeps_password_masked() -> None:
+    form = LoginForm(username="testuser", password=SecretStr("test-input"))
+
+    assert str(form.password) == "**********"
+    assert "test-input" not in repr(form.password)
+    assert form.password.get_secret_value() == "test-input"
 
 
 def test_access_token_roundtrip() -> None:
