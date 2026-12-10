@@ -71,19 +71,18 @@ async def test_list_workspaces_with_sorting(
 
     session.scalar.return_value = 1
     result = MagicMock()
-    result.all.return_value = [(workspace, 3)]
+    result.all.return_value = [(workspace, 2)]
     session.execute.return_value = result
 
-    response = await workspace_service.list_workspaces(
+    page = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=owner_id,
         sort_by=sort_by,
         sort_order=sort_order,
     )
 
-    assert [item.id for item in response.items] == [workspace.id]
-    assert response.items[0].documents_count == 3
-    assert response.total == 1
+    assert [(item.id, item.documents_count) for item in page.items] == [(workspace.id, 2)]
+    assert page.total == 1
     session.scalar.assert_awaited_once()
     session.execute.assert_awaited_once()
 
@@ -109,14 +108,14 @@ async def test_list_workspaces_search(
     result.all.return_value = []
     session.execute.return_value = result
 
-    response = await workspace_service.list_workspaces(
+    page = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=owner_id,
         search=search,
     )
 
-    assert response.items == []
-    assert response.total == expected_count
+    assert page.items == []
+    assert page.total == expected_count
     session.scalar.assert_awaited_once()
 
     if expected_count:
@@ -140,14 +139,15 @@ async def test_list_workspaces_returns_empty_page(
     session = make_session()
     session.scalar.return_value = total
 
-    response = await workspace_service.list_workspaces(
+    page = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=uuid4(),
         offset=offset,
     )
 
-    assert response.items == []
-    assert response.total == total
+    assert page.items == []
+    assert page.total == total
+    assert page.offset == offset
     session.execute.assert_not_awaited()
 
 

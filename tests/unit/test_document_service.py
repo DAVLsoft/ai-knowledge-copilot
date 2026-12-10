@@ -55,6 +55,49 @@ def storage(tmp_path: Path) -> LocalStorage:
     return LocalStorage(tmp_path)
 
 
+async def test_read_upload_rejects_empty_file() -> None:
+    with BytesIO() as source:
+        file = UploadFile(filename="empty.txt", file=source)
+
+        with pytest.raises(DocumentParsingError, match="Document is empty"):
+            await document_service._read_upload(file)
+
+
+async def test_read_upload_accepts_exact_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(document_service, "MAX_FILE_SIZE", 8)
+    monkeypatch.setattr(document_service, "UPLOAD_CHUNK_SIZE", 3)
+
+    content = b"abcdefgh"
+    with BytesIO(content) as source:
+        file = UploadFile(filename="at-limit.txt", file=source)
+        data, _ = await document_service._read_upload(file)
+        assert data == content
+
+
+async def test_read_upload_hashes_all_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(document_service, "UPLOAD_CHUNK_SIZE", 2)
+
+    with BytesIO(b"abc") as source:
+        file = UploadFile(filename="hash.txt", file=source)
+        content, digest = await document_service._read_upload(file)
+
+    assert content == b"abc"
+    assert digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+
+async def test_read_upload_stops_after_exceeding_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(document_service, "MAX_FILE_SIZE", 8)
+    monkeypatch.setattr(document_service, "UPLOAD_CHUNK_SIZE", 3)
+
+    with BytesIO(b"abcdefghijkl") as source:
+        file = UploadFile(filename="oversized.txt", file=source)
+
+        with pytest.raises(FileTooLargeError):
+            await document_service._read_upload(file)
+
+        assert source.tell() == 9
+
+
 async def test_create_document_success(
     monkeypatch: pytest.MonkeyPatch,
     workspace: MagicMock,

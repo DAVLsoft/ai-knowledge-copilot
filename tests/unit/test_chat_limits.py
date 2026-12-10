@@ -92,11 +92,11 @@ async def test_ensure_chat_capacity_reserves_room_for_a_full_turn(
 
 def test_limit_settings_defaults_and_validation() -> None:
     cfg = build_settings()
-    assert cfg.workspace_max_documents == 20
-    assert cfg.chat_max_per_workspace == 20
+    assert cfg.workspace_max_documents == 10
+    assert cfg.chat_max_per_workspace == 10
     assert cfg.chat_max_messages == 200
-    assert cfg.chat_rate_limit == 20
-    assert cfg.chat_rate_limit_window_seconds == 60
+    assert cfg.chat_rate_limit == 15
+    assert cfg.chat_rate_limit_window_seconds == 50
 
     for field, value in [
         ("workspace_max_documents", 0),

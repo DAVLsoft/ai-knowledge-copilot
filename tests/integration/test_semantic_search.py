@@ -349,6 +349,8 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     bob = await create_user(db_session, email="bob@example.com", username="bob")
     ws_alice = await create_workspace(db_session, owner_id=alice.id, name="Alice")
     ws_bob = await create_workspace(db_session, owner_id=bob.id, name="Bob")
+    chat_alice = await create_chat_session(db_session, workspace_id=ws_alice.id, user_id=alice.id)
+    chat_bob = await create_chat_session(db_session, workspace_id=ws_bob.id, user_id=bob.id)
     alice_headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, alice)).access_token}"
     }
@@ -372,10 +374,6 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
 
     alice_doc = await ingest(ws_alice.id, "roadmap.txt", "Quarterly roadmap for the mobile team.")
     bob_doc = await ingest(ws_bob.id, "payroll.txt", "Payroll budget salaries executives.")
-    alice_session = await create_chat_session(
-        db_session, workspace_id=ws_alice.id, user_id=alice.id
-    )
-    bob_session = await create_chat_session(db_session, workspace_id=ws_bob.id, user_id=bob.id)
 
     alice_chat = f"/api/v1/workspaces/{ws_alice.id}/chat"
     bob_chat = f"/api/v1/workspaces/{ws_bob.id}/chat"
@@ -384,7 +382,7 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     leaked = await client.post(
         alice_chat,
         headers=alice_headers,
-        json={"chat_id": str(alice_session.id), "question": "payroll budget salaries executives"},
+        json={"chat_id": str(chat_alice.id), "question": "payroll budget salaries executives"},
     )
     assert leaked.status_code == 200
     assert leaked.json()["citations"] == []
@@ -393,7 +391,7 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     relevant = await client.post(
         alice_chat,
         headers=alice_headers,
-        json={"chat_id": str(alice_session.id), "question": "mobile team roadmap"},
+        json={"chat_id": str(chat_alice.id), "question": "mobile team roadmap"},
     )
     assert relevant.status_code == 200
     citations = relevant.json()["citations"]
@@ -403,14 +401,14 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     forbidden = await client.post(
         bob_chat,
         headers=alice_headers,
-        json={"chat_id": str(bob_session.id), "question": "payroll budget"},
+        json={"chat_id": str(chat_bob.id), "question": "payroll budget"},
     )
     assert forbidden.status_code == 404
 
     own = await client.post(
         bob_chat,
         headers=bob_headers,
-        json={"chat_id": str(bob_session.id), "question": "payroll budget"},
+        json={"chat_id": str(chat_bob.id), "question": "payroll budget"},
     )
     assert own.status_code == 200
     assert {c["document_id"] for c in own.json()["citations"]} == {str(bob_doc)}
@@ -425,7 +423,7 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     missing_token = await client.post(
         alice_chat,
         headers=alice_headers,
-        json={"chat_id": str(alice_session.id), "question": "mobile team roadmap"},
+        json={"chat_id": str(chat_alice.id), "question": "mobile team roadmap"},
     )
     assert missing_token.status_code == 503
     assert "GEMINI_API_KEY" in missing_token.json()["detail"]
