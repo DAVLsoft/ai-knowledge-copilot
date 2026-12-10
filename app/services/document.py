@@ -12,9 +12,11 @@ from fastapi import UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import (
     ConflictError,
     DocumentNotFoundError,
+    DocumentQuotaExceededError,
     FileTooLargeError,
     UnsupportedFileTypeError,
     WorkspaceNotFoundError,
@@ -49,6 +51,21 @@ async def _read_upload(file: UploadFile) -> tuple[bytes, str]:
     return bytes(content), digest.hexdigest()
 
 
+async def ensure_document_quota(session: AsyncSession, workspace_id: uuid.UUID) -> None:
+    await session.execute(
+        select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
+    )
+    document_count = (
+        await session.scalar(
+            select(func.count()).select_from(Document).where(Document.workspace_id == workspace_id)
+        )
+        or 0
+    )
+    if document_count >= settings.workspace_max_documents:
+        await session.rollback()
+        raise DocumentQuotaExceededError("Document limit reached for this workspace")
+
+
 async def create_document(
     session: AsyncSession,
     workspace_id: uuid.UUID,
@@ -73,6 +90,8 @@ async def create_document(
             raise UnsupportedFileTypeError(
                 f"Unsupported file format. Allowed formats: {allowed_formats}"
             )
+
+        await ensure_document_quota(session, workspace.id)
 
         content, sha256_hash = await _read_upload(file)
         filename = file.filename or "unnamed"

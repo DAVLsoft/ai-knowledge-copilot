@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_message import WorkspaceChatMessage
 from app.services.auth import create_auth_session
+from app.services.chat_session import derive_chat_title
 from tests.integration.factories import create_user, create_workspace
 
 
@@ -58,7 +59,7 @@ async def test_chat_session_crud_with_ownership(
     assert (await db_session.scalars(messages)).all() == []
 
 
-async def test_chat_sessions_keep_default_titles_and_separate_messages(
+async def test_chat_sessions_autotitle_from_first_prompt_and_separate_messages(
     client: AsyncClient, db_session: AsyncSession
 ) -> None:
     owner = await create_user(db_session)
@@ -79,9 +80,10 @@ async def test_chat_sessions_keep_default_titles_and_separate_messages(
     assert response.status_code == 200
     chats = (await client.get(f"{base}/chats", headers=headers)).json()
     assert [(chat["id"], chat["title"]) for chat in chats] == [
-        (first_id, "New chat"),
+        (first_id, derive_chat_title(question)),
         (second_id, "New chat"),
     ]
+    assert len(derive_chat_title(question)) <= 60
 
     wrong_chat = await client.post(
         f"/api/v1/workspaces/{other_workspace.id}/chat",
@@ -96,8 +98,8 @@ async def test_chat_sessions_keep_default_titles_and_separate_messages(
         assert response.status_code == 200
     chats = (await client.get(f"{base}/chats", headers=headers)).json()
     assert [(chat["id"], chat["title"]) for chat in chats] == [
-        (second_id, "New chat"),
-        (first_id, "New chat"),
+        (second_id, "A separate session"),
+        (first_id, derive_chat_title(question)),
     ]
     assert (await client.delete(f"/api/v1/chats/{second_id}", headers=headers)).status_code == 204
     remaining = await db_session.scalars(

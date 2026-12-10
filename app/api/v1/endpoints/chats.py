@@ -26,6 +26,7 @@ router = APIRouter(
     "/{workspace_id}/chats",  # noqa: FAST003 -- OwnedWorkspace reads the path parameter.
     response_model=ChatSessionRead,
     status_code=HTTPStatus.CREATED,
+    responses=documented_errors(HTTPStatus.CONFLICT),
 )
 async def create_chat_session(
     session: SessionDep,

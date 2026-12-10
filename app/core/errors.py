@@ -47,6 +47,14 @@ class WorkspaceQuotaExceededError(ConflictError):
     pass
 
 
+class DocumentQuotaExceededError(ConflictError):
+    pass
+
+
+class ChatQuotaExceededError(ConflictError):
+    pass
+
+
 class UnprocessableEntityError(AppError):
     pass
 
