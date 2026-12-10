@@ -80,17 +80,16 @@ async def test_list_workspaces_with_sorting(
     query_result.all.return_value = [(workspace, 2)]
     session.execute.return_value = query_result
 
-    result = await workspace_service.list_workspaces(
+    page = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=owner_id,
         sort_by=sort_by,
         sort_order=sort_order,
     )
 
-    assert len(result.items) == 1
-    assert result.items[0].name == "Engineering"
-    assert result.items[0].documents_count == 2
-    assert result.total == 1
+    assert [(item.id, item.documents_count) for item in page.items] == [(workspace.id, 2)]
+    assert page.items[0].name == "Engineering"
+    assert page.total == 1
 
     session.scalar.assert_awaited_once()
     session.execute.assert_awaited_once()
@@ -119,14 +118,14 @@ async def test_list_workspaces_search(
     query_result.all.return_value = []
     session.execute.return_value = query_result
 
-    result = await workspace_service.list_workspaces(
+    page = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=owner_id,
         search=search,
     )
 
-    assert result.items == []
-    assert result.total == expected_count
+    assert page.items == []
+    assert page.total == expected_count
 
     session.scalar.assert_awaited_once()
 
@@ -153,16 +152,16 @@ async def test_list_workspaces_returns_empty_page(
     session = make_session()
     session.scalar.return_value = total
 
-    result = await workspace_service.list_workspaces(
+    page = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
         owner_id=uuid4(),
         offset=offset,
     )
 
-    assert result.items == []
-    assert result.total == total
-    assert result.offset == offset
-    assert result.limit == 50
+    assert page.items == []
+    assert page.total == total
+    assert page.offset == offset
+    assert page.limit == 50
 
     session.scalar.assert_awaited_once()
     session.execute.assert_not_awaited()

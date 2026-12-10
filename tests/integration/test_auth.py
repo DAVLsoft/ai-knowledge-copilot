@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -142,15 +143,17 @@ async def test_register_handles_commit_integrity_race_and_reraises_other_errors(
         await auth_service.register_user(db_session, request)
 
 
+@pytest.mark.parametrize("password", [PASSWORD, "\U0001f512" * 18], ids=["standard", "72-bytes"])
 async def test_login_returns_working_token(
     client: AsyncClient,
     db_session: AsyncSession,
+    password: str,
 ) -> None:
-    user = await create_user(db_session)
+    user = await create_user(db_session, password=password)
 
     response = await client.post(
         "/api/v1/login",
-        data={"username": user.email, "password": PASSWORD},
+        data={"username": user.email, "password": password},
     )
 
     assert response.status_code == 200
@@ -238,6 +241,32 @@ async def test_login_rejects_bad_credentials(
 
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize("password", ["x" * 73, "\U0001f512" * 19], ids=["ascii", "unicode"])
+async def test_login_rejects_oversized_password_without_exposing_it(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    password: str,
+) -> None:
+    user = await create_user(db_session)
+    expected_error = {
+        "detail": "Invalid request",
+        "details": [{"loc": ["body", "password"], "type": "value_error"}],
+    }
+
+    with caplog.at_level(logging.DEBUG):
+        for identifier in (user.email, "missing@example.com"):
+            response = await client.post(
+                "/api/v1/login", data={"username": identifier, "password": password}
+            )
+
+            assert response.status_code == 422
+            assert response.json() == expected_error
+            assert password not in response.text
+
+    assert password not in caplog.text
 
 
 async def test_refresh_rotates_tokens(

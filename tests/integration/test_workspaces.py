@@ -18,6 +18,7 @@ from app.models.document_chunk import DocumentChunk
 from app.models.workspace import Workspace
 from app.services.ai import LLMTimeoutError, StubAIService
 from app.services.auth import create_auth_session
+from app.services.chat_session import create_chat_session
 from tests.fakes.storage import FakeStorage
 from tests.integration.factories import create_user, create_workspace
 
@@ -229,14 +230,11 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
 ) -> None:
     owner = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=owner.id)
-
-    chat_session = ChatSession(
+    chat_session = await create_chat_session(
+        db_session,
         workspace_id=workspace.id,
         user_id=owner.id,
-        title="Test chat",
     )
-    db_session.add(chat_session)
-    await db_session.flush()
 
     documents = [
         Document(

@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import get_ai_service
 from app.main import app
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
-from app.models.chat_session import ChatSession
 from app.models.document import Document, DocumentStatus
 from app.models.document_chunk import EMBEDDING_DIMENSIONS, DocumentChunk
 from app.services.ai import (
@@ -28,6 +27,7 @@ from app.services.ai import (
     PgVectorAIService,
 )
 from app.services.auth import create_auth_session
+from app.services.chat_session import create_chat_session
 from tests.integration.factories import create_user, create_workspace
 
 
@@ -108,13 +108,12 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     bob = await create_user(db_session, email="bob@example.com", username="bob")
     ws_alice = await create_workspace(db_session, owner_id=alice.id, name="Alice")
     ws_bob = await create_workspace(db_session, owner_id=bob.id, name="Bob")
-    alice_chat = ChatSession(
+
+    chat = await create_chat_session(
+        db_session,
         workspace_id=ws_alice.id,
         user_id=alice.id,
-        title="Grounded chat test",
     )
-    db_session.add(alice_chat)
-    await db_session.flush()
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, alice)).access_token}"
     }
@@ -146,7 +145,7 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     db_session.add_all(
         WorkspaceChatMessage(
             workspace_id=ws_alice.id,
-            chat_id=alice_chat.id,
+            chat_id=chat.id,
             role=ChatMessageRole.USER if idx % 2 == 0 else ChatMessageRole.ASSISTANT,
             content=f"Turn {idx}",
             sources=[],
@@ -180,7 +179,7 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
         f"/api/v1/workspaces/{ws_alice.id}/chat",
         headers=headers,
         json={
-            "chat_id": str(alice_chat.id),
+            "chat_id": str(chat.id),
             "question": "How do vacation days and carry-over work?",
         },
     )
@@ -245,19 +244,17 @@ async def test_no_relevant_context_skips_llm_and_ungrounded_llm_returns_empty_so
     user = await create_user(db_session)
     ws_low = await create_workspace(db_session, owner_id=user.id, name="LowSim")
     ws_high = await create_workspace(db_session, owner_id=user.id, name="HighSim")
-    low_chat = ChatSession(
+
+    low_chat = await create_chat_session(
+        db_session,
         workspace_id=ws_low.id,
         user_id=user.id,
-        title="Low similarity test",
     )
-    high_chat = ChatSession(
+    high_chat = await create_chat_session(
+        db_session,
         workspace_id=ws_high.id,
         user_id=user.id,
-        title="High similarity test",
     )
-
-    db_session.add_all([low_chat, high_chat])
-    await db_session.flush()
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, user)).access_token}"
     }
@@ -339,13 +336,12 @@ async def test_chat_api_maps_gemini_llm_failures_to_http_errors_without_saving_p
 ) -> None:
     user = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=user.id)
-    chat = ChatSession(
+
+    chat = await create_chat_session(
+        db_session,
         workspace_id=workspace.id,
         user_id=user.id,
-        title="Gemini error test",
     )
-    db_session.add(chat)
-    await db_session.flush()
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, user)).access_token}"
     }

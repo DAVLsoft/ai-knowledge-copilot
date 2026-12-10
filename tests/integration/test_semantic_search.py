@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import get_ai_service, get_embedding_service
 from app.core.config import settings
 from app.main import app
-from app.models import ChatSession
 from app.models.document import Document, DocumentStatus
 from app.models.document_chunk import EMBEDDING_DIMENSIONS, DocumentChunk
 from app.services.ai import (
@@ -28,6 +27,7 @@ from app.services.ai import (
 )
 from app.services.ai.service import NO_RELEVANT_CONTEXT_ANSWER
 from app.services.auth import create_auth_session
+from app.services.chat_session import create_chat_session
 from tests.integration.factories import create_user, create_workspace
 
 
@@ -351,20 +351,16 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     ws_alice = await create_workspace(db_session, owner_id=alice.id, name="Alice")
     ws_bob = await create_workspace(db_session, owner_id=bob.id, name="Bob")
 
-    alice_chat_session = ChatSession(
+    chat_alice = await create_chat_session(
+        db_session,
         workspace_id=ws_alice.id,
         user_id=alice.id,
-        title="Alice test chat",
     )
-    bob_chat_session = ChatSession(
+    chat_bob = await create_chat_session(
+        db_session,
         workspace_id=ws_bob.id,
         user_id=bob.id,
-        title="Bob test chat",
     )
-
-    db_session.add_all([alice_chat_session, bob_chat_session])
-    await db_session.flush()
-
     alice_headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, alice)).access_token}"
     }
@@ -409,8 +405,8 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     alice_chat = f"/api/v1/workspaces/{ws_alice.id}/chat"
     bob_chat = f"/api/v1/workspaces/{ws_bob.id}/chat"
 
-    alice_payload = {"chat_id": str(alice_chat_session.id)}
-    bob_payload = {"chat_id": str(bob_chat_session.id)}
+    alice_payload = {"chat_id": str(chat_alice.id)}
+    bob_payload = {"chat_id": str(chat_bob.id)}
 
     # Bob's document is a perfect match, but Alice's workspace only has irrelevant content.
     leaked = await client.post(

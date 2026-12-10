@@ -11,6 +11,7 @@ from app.core.logging_utils import configure_logging
 from app.db.session import engine
 from app.exception_handlers import register_exception_handlers
 from app.middleware.request_id import RequestIDMiddleware
+from app.middleware.upload_size import limit_upload_body
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,8 @@ def create_app() -> FastAPI:
         redoc_url=None,
         lifespan=lifespan,
     )
+
+    app.add_middleware(limit_upload_body)
 
     if settings.backend_cors_origins:
         app.add_middleware(
