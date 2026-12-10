@@ -66,9 +66,10 @@ async def test_list_workspaces_with_sorting(
     workspaces = [Workspace(name="Engineering", owner_id=owner_id)]
 
     session.scalar.return_value = 1
-    result = MagicMock()
-    result.all.return_value = workspaces
-    session.scalars.return_value = result
+
+    query_result = MagicMock()
+    query_result.all.return_value = workspaces
+    session.scalars.return_value = query_result
 
     items, total = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
@@ -79,8 +80,10 @@ async def test_list_workspaces_with_sorting(
 
     assert items == workspaces
     assert total == 1
+
     session.scalar.assert_awaited_once()
     session.scalars.assert_awaited_once()
+    session.execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
