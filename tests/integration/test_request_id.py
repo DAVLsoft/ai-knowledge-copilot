@@ -4,8 +4,9 @@ from uuid import UUID
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core.config import settings
 from app.core.logging_utils import configure_logging
-from app.main import app
+from app.main import app, create_app
 
 
 async def test_request_id_preserves_incoming_header(client: AsyncClient) -> None:
@@ -201,3 +202,35 @@ async def test_request_logging_includes_context_for_404(
     assert record.__dict__["method"] == "GET"
     assert record.__dict__["path"] == "/api/v1/non-existent-endpoint"
     assert record.__dict__["status_code"] == 404
+
+
+async def test_request_id_is_returned_on_cors_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    origin = "http://localhost:3000"
+
+    monkeypatch.setattr(settings, "backend_cors_origins", [origin])
+
+    test_app = create_app()
+
+    transport = ASGITransport(app=test_app)
+
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as test_client:
+        response = await test_client.options(
+            "/api/v1/health",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
+
+    request_id = response.headers.get("X-Request-ID")
+    assert request_id is not None
+    assert UUID(request_id).version == 4

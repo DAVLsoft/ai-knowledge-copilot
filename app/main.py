@@ -36,7 +36,6 @@ def create_app() -> FastAPI:
         redoc_url=None,
         lifespan=lifespan,
     )
-    app.add_middleware(RequestIDMiddleware)
 
     if settings.backend_cors_origins:
         app.add_middleware(
@@ -51,6 +50,7 @@ def create_app() -> FastAPI:
             ],
             expose_headers=["X-Request-ID"],
         )
+    app.add_middleware(RequestIDMiddleware)
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)
     register_exception_handlers(app)
