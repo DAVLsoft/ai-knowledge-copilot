@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     auth_register_rate_limit: int = Field(default=3, gt=0)
 
     workspace_max_per_user: int = Field(default=3, ge=1)
+    workspace_max_documents: int = Field(default=10, ge=1)
+
+    chat_max_per_workspace: int = Field(default=10, ge=1)
+    chat_max_messages: int = Field(default=200, ge=2)
+    chat_rate_limit: int = Field(default=15, gt=0)
+    chat_rate_limit_window_seconds: int = Field(default=50, gt=0)
 
     @field_validator("jwt_secret_key")
     @classmethod
@@ -85,6 +91,9 @@ class Settings(BaseSettings):
     embedding_retry_base_delay: float = Field(default=0.5, ge=0.0)
     embedding_timeout_seconds: float = Field(default=30.0, gt=0.0)
 
+    chunk_size: int = Field(default=256, ge=1)
+    chunk_overlap: int = Field(default=32, ge=0)
+
     retrieval_top_k: int = Field(default=5, ge=1, le=50)
     retrieval_min_similarity: float = Field(default=0.55, ge=0.0, le=1.0)
     retrieval_dedup_threshold: float = Field(default=0.9, gt=0.0, le=1.0)
@@ -102,6 +111,12 @@ class Settings(BaseSettings):
     @property
     def has_gemini_api_key(self) -> bool:
         return bool(self.gemini_api_key and self.gemini_api_key.get_secret_value().strip())
+
+    @model_validator(mode="after")
+    def validate_chunk_settings(self) -> "Settings":
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("CHUNK_OVERLAP must be less than CHUNK_SIZE")
+        return self
 
     @model_validator(mode="after")
     def validate_gemini_settings(self) -> "Settings":

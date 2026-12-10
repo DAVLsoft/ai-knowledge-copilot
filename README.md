@@ -212,6 +212,33 @@ All settings come from **environment variables**, defined in [`app/core/config.p
 | `POSTGRES_PASSWORD` | Database password | **required** |
 | `POSTGRES_DB` | Database name | **required** |
 
+### RAG & quota/limit defaults
+
+Default values are defined in [`app/core/config.py`](app/core/config.py) and mirrored in [`.env.example`](.env.example):
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `CHUNK_SIZE` | Target tokens per document chunk | `256` |
+| `CHUNK_OVERLAP` | Overlapping tokens shared between consecutive chunks (`< CHUNK_SIZE`) | `32` |
+| `RETRIEVAL_TOP_K` | Maximum deduplicated chunks passed to the LLM per query | `5` |
+| `RETRIEVAL_MIN_SIMILARITY` | Minimum cosine similarity in `[0, 1]` required for retrieval | `0.55` |
+| `RETRIEVAL_DEDUP_THRESHOLD` | Word 3-gram overlap ratio above which near-identical chunks collapse | `0.9` |
+| `RETRIEVAL_CANDIDATE_MULTIPLIER` | Over-fetch factor (`top_k * multiplier`, capped at `200`) before dedup | `4` |
+| `EMBEDDING_PROVIDER` | `"gemini"` (requires `GEMINI_API_KEY`) or `"deterministic"` (CI/offline) | `gemini` |
+| `GEMINI_EMBEDDING_MODEL` | Gemini embedding model (768-d MRL vectors) | `gemini-embedding-001` |
+| `GEMINI_LLM_MODEL` | Gemini model used for grounded answer synthesis | `gemini-3.5-flash-lite` |
+| `LLM_TEMPERATURE` | Sampling temperature for grounded answers | `0.1` |
+| `LLM_MAX_OUTPUT_TOKENS` | Maximum tokens generated per answer | `1024` |
+| `LLM_MAX_HISTORY_MESSAGES` / `LLM_MAX_HISTORY_CHARS` | Recent chat turns and character budget included in prompt | `10` / `6000` |
+| `WORKSPACE_MAX_PER_USER` | Maximum workspaces owned by a single user (`409` on exceed) | `3` |
+| `WORKSPACE_MAX_DOCUMENTS` | Maximum documents per workspace (`409` on exceed) | `10` |
+| `CHAT_MAX_PER_WORKSPACE` | Maximum chat sessions per workspace (`409` on exceed) | `10` |
+| `CHAT_MAX_MESSAGES` | Maximum persisted messages per chat session (`409` on exceed) | `200` |
+| `CHAT_RATE_LIMIT` / `CHAT_RATE_LIMIT_WINDOW_SECONDS` | Per-user chat requests allowed per sliding window (`429` on exceed) | `15` / `50`s |
+| `AUTH_LOGIN_RATE_LIMIT` / `AUTH_REGISTER_RATE_LIMIT` | Per-IP auth requests per `AUTH_RATE_LIMIT_WINDOW_SECONDS` (`60`s) | `5` / `3` |
+
+Code-enforced payload bounds: maximum document upload size is `10 MB` ([`app/services/document.py`](app/services/document.py)), and maximum chat question length is `4000` characters ([`app/schemas/workspace.py`](app/schemas/workspace.py)).
+
 Important:
 
 - `.env` is in `.gitignore`. **Never commit secrets.** Only `.env.example` (with fake values) is committed.
@@ -292,9 +319,10 @@ Layout:
 |------|------|-------|
 | `tests/unit/` | pure logic, routes with stubbed dependencies | nothing (a route asking for a DB session fails loudly) |
 | `tests/integration/` | real HTTP stack + real PostgreSQL | running PostgreSQL |
+| `tests/rag/` | curated sample documents, golden cases, deterministic retrieval & citation grounding | running PostgreSQL |
 | `tests/fakes/` | in-memory `FakeStorage` (the AI service uses the deterministic `StubAIService`) | - |
 
-- Markers `unit` / `integration` are applied automatically by folder: `pytest -m unit --no-cov`, `pytest tests/integration`.
+- Markers `unit` / `integration` / `rag` are applied automatically by folder: `pytest -m unit --no-cov`, `pytest tests/integration`, `pytest -m rag --no-cov`.
 - Integration tests create a throw-away database `<POSTGRES_DB>_test`, build the schema with the real Alembic migrations and drop it afterwards. Each test runs in a transaction that is rolled back, so tests never see each other's data. The dev database is never touched.
 - Safety: the test DB is only created on local hosts (`localhost`, `127.0.0.1`, `db`, `postgres`) and never with `ENVIRONMENT=production`. For a remote server you must opt in with `ALLOW_REMOTE_TEST_DB=1`.
 - Storage and the AI/RAG service are replaced in every test automatically (`tests/conftest.py`): the `fake_storage` and `fake_ai` fixtures give each test a fresh `FakeStorage` and `StubAIService`, so no test can reach real files or an LLM. To test error paths set `fake_ai.failure = LLMTimeoutError()`.
@@ -332,8 +360,11 @@ Package [`app/services/ai/`](app/services/ai/). Routes depend on the `AIService`
 | `extractors.py` | Modular extractors for `.pdf`, `.docx`, `.txt`, and `.md` with encoding fallback, Unicode/whitespace normalization, and `DocumentParsingError` handling |
 | `chunker.py` | `RecursiveTextChunker(chunk_size, chunk_overlap)`: token-aware recursive splitter attaching provenance metadata to every `TextChunk` |
 | `embeddings.py` | `BatchedEmbeddingService` (batching + exponential backoff retry) with `GeminiEmbeddingProvider` (`gemini-embedding-001`, 768-d MRL) and offline `DeterministicEmbeddingProvider` |
-| `service.py` | `PgVectorAIService`: transactional chunk & vector persistence in `document_chunks` (idempotent re-ingestion, cascade delete) and workspace-scoped cosine search |
-| `exceptions.py` | `DocumentParsingError` (422), `EmbeddingServiceError` (502), `LLMGenerationError` (502), `LLMTimeoutError` (504); all inherit from `AIServiceError` |
+| `retrieval.py` | `WorkspaceRetriever`: `MATERIALIZED` CTE pre-filtering by `workspace_id` before cosine distance ranking, `min_similarity` threshold, and 3-gram overlap deduplication |
+| `prompting.py` | `assemble_grounded_prompt`, `bound_chat_history`, and `resolve_grounded_answer` filtering fabricated/invalid citation indices |
+| `llm.py` | `GeminiLLMProvider` (structured JSON grounded answers, retries, rate-limit/timeout mapping) and offline `DeterministicLLMProvider` |
+| `service.py` | `PgVectorAIService`: transactional chunk & vector persistence in `document_chunks` and workspace-scoped RAG generation |
+| `exceptions.py` | `AIConfigurationError` (503), `DocumentParsingError` (422), `EmbeddingServiceError` (502), `LLMGenerationError` (502), `LLMRateLimitError` (429), `LLMTimeoutError` (504); all inherit from `AIServiceError` |
 | `stub.py` | `StubAIService`: lightweight in-memory test double used by default in unit/unrelated route tests |
 
 The errors are handled by the global exception handler, so routes need no `try/except`:

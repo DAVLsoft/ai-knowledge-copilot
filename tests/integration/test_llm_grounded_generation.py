@@ -108,7 +108,6 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     bob = await create_user(db_session, email="bob@example.com", username="bob")
     ws_alice = await create_workspace(db_session, owner_id=alice.id, name="Alice")
     ws_bob = await create_workspace(db_session, owner_id=bob.id, name="Bob")
-    chat = await create_chat_session(db_session, workspace_id=ws_alice.id, user_id=alice.id)
     headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, alice)).access_token}"
     }
@@ -137,6 +136,7 @@ async def test_grounded_chat_prompt_bounds_history_isolates_workspace_and_filter
     )
 
     # Seed 8 historical messages; service bounds prompt history to the most recent 4.
+    chat = await create_chat_session(db_session, workspace_id=ws_alice.id, user_id=alice.id)
     db_session.add_all(
         WorkspaceChatMessage(
             workspace_id=ws_alice.id,

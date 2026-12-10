@@ -263,6 +263,10 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
         for chunk_index in range(2)
     ]
 
+    chat = ChatSession(workspace_id=workspace.id, user_id=owner.id, title="Reports")
+    db_session.add(chat)
+    await db_session.flush()
+
     messages = [
         WorkspaceChatMessage(
             workspace_id=workspace.id,
