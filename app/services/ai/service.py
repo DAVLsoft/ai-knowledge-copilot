@@ -4,8 +4,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
+from app.models.document import Document, DocumentStatus
 from app.models.document_chunk import DocumentChunk
 from app.services.ai.chunker import RecursiveTextChunker
 from app.services.ai.embeddings import BatchedEmbeddingService
@@ -24,6 +25,7 @@ from app.services.ai.schemas import (
     RetrievedChunk,
     WorkspaceAnswer,
 )
+from app.services.document_errors import DocumentLeaseLostError
 
 
 class PgVectorAIService:
@@ -82,6 +84,7 @@ class PgVectorAIService:
         workspace_id: UUID,
         file_path: str | Path,
         filename: str,
+        processing_token: UUID | None = None,
     ) -> IngestionResult:
         segments = await extract_document(file_path, filename)
         raw_chunks = self._chunker.chunk_segments(
@@ -99,6 +102,20 @@ class PgVectorAIService:
         vectors = await self._embedder.embed_documents([chunk.text for chunk in searchable_chunks])
 
         async with self._session_factory() as session, session.begin():
+            if processing_token is not None:
+                result = await session.execute(
+                    select(Document.id)
+                    .where(
+                        Document.id == document_id,
+                        Document.status == DocumentStatus.PENDING,
+                        Document.processing_token == processing_token,
+                    )
+                    .with_for_update()
+                )
+
+                if result.scalar_one_or_none() is None:
+                    raise DocumentLeaseLostError("Document processing lease has been lost")
+
             await session.execute(
                 delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
             )

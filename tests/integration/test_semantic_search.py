@@ -347,10 +347,21 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
 ) -> None:
     alice = await create_user(db_session, email="alice@example.com", username="alice")
     bob = await create_user(db_session, email="bob@example.com", username="bob")
+
     ws_alice = await create_workspace(db_session, owner_id=alice.id, name="Alice")
     ws_bob = await create_workspace(db_session, owner_id=bob.id, name="Bob")
-    chat_alice = await create_chat_session(db_session, workspace_id=ws_alice.id, user_id=alice.id)
-    chat_bob = await create_chat_session(db_session, workspace_id=ws_bob.id, user_id=bob.id)
+
+    chat_alice = await create_chat_session(
+        db_session,
+        workspace_id=ws_alice.id,
+        user_id=alice.id,
+    )
+    chat_bob = await create_chat_session(
+        db_session,
+        workspace_id=ws_bob.id,
+        user_id=bob.id,
+    )
+
     alice_headers = {
         "Authorization": f"Bearer {(await create_auth_session(db_session, alice)).access_token}"
     }
@@ -364,66 +375,80 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     async def ingest(workspace_id: uuid.UUID, filename: str, body: str) -> uuid.UUID:
         path = tmp_path / filename
         path.write_text(body, encoding="utf-8")
-        doc = Document(workspace_id=workspace_id, filename=filename, file_path=str(path))
+
+        doc = Document(
+            workspace_id=workspace_id,
+            filename=filename,
+            file_path=str(path),
+        )
         db_session.add(doc)
         await db_session.commit()
+
         await service.ingest_document(
-            document_id=doc.id, workspace_id=workspace_id, file_path=path, filename=filename
+            document_id=doc.id,
+            workspace_id=workspace_id,
+            file_path=path,
+            filename=filename,
         )
         return doc.id
 
-    alice_doc = await ingest(ws_alice.id, "roadmap.txt", "Quarterly roadmap for the mobile team.")
-    bob_doc = await ingest(ws_bob.id, "payroll.txt", "Payroll budget salaries executives.")
+    alice_doc = await ingest(
+        ws_alice.id,
+        "roadmap.txt",
+        "Quarterly roadmap for the mobile team.",
+    )
+    bob_doc = await ingest(
+        ws_bob.id,
+        "payroll.txt",
+        "Payroll budget salaries executives.",
+    )
 
     alice_chat = f"/api/v1/workspaces/{ws_alice.id}/chat"
     bob_chat = f"/api/v1/workspaces/{ws_bob.id}/chat"
+
+    alice_payload = {"chat_id": str(chat_alice.id)}
+    bob_payload = {"chat_id": str(chat_bob.id)}
 
     # Bob's document is a perfect match, but Alice's workspace only has irrelevant content.
     leaked = await client.post(
         alice_chat,
         headers=alice_headers,
-        json={"chat_id": str(chat_alice.id), "question": "payroll budget salaries executives"},
+        json={**alice_payload, "question": "payroll budget salaries executives"},
     )
     assert leaked.status_code == 200
     assert leaked.json()["citations"] == []
     assert leaked.json()["answer"] == NO_RELEVANT_CONTEXT_ANSWER
 
     relevant = await client.post(
-        alice_chat,
-        headers=alice_headers,
-        json={"chat_id": str(chat_alice.id), "question": "mobile team roadmap"},
+        alice_chat, headers=alice_headers, json={**alice_payload, "question": "mobile team roadmap"}
     )
     assert relevant.status_code == 200
+
     citations = relevant.json()["citations"]
     assert citations
-    assert {c["document_id"] for c in citations} == {str(alice_doc)}
+    assert {citation["document_id"] for citation in citations} == {str(alice_doc)}
 
     forbidden = await client.post(
-        bob_chat,
-        headers=alice_headers,
-        json={"chat_id": str(chat_bob.id), "question": "payroll budget"},
+        bob_chat, headers=alice_headers, json={**bob_payload, "question": "payroll budget"}
     )
     assert forbidden.status_code == 404
 
     own = await client.post(
-        bob_chat,
-        headers=bob_headers,
-        json={"chat_id": str(chat_bob.id), "question": "payroll budget"},
+        bob_chat, headers=bob_headers, json={**bob_payload, "question": "payroll budget"}
     )
     assert own.status_code == 200
-    assert {c["document_id"] for c in own.json()["citations"]} == {str(bob_doc)}
+    assert {citation["document_id"] for citation in own.json()["citations"]} == {str(bob_doc)}
 
     # Without the test override, calling AI endpoints without GEMINI_API_KEY returns 503.
     app.dependency_overrides.pop(get_ai_service, None)
     get_ai_service.cache_clear()
     get_embedding_service.cache_clear()
+
     monkeypatch.setattr(settings, "embedding_provider", "gemini")
     monkeypatch.setattr(settings, "gemini_api_key", None)
 
     missing_token = await client.post(
-        alice_chat,
-        headers=alice_headers,
-        json={"chat_id": str(chat_alice.id), "question": "mobile team roadmap"},
+        alice_chat, headers=alice_headers, json={**alice_payload, "question": "mobile team roadmap"}
     )
     assert missing_token.status_code == 503
     assert "GEMINI_API_KEY" in missing_token.json()["detail"]

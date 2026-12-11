@@ -1,17 +1,42 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_router
 from app.core.config import settings
-from app.db.session import engine
+from app.db.session import SessionLocal, engine
 from app.exception_handlers import register_exception_handlers
 from app.middleware.upload_size import limit_upload_body
+from app.services.document import recover_stale_pending_documents
 
 logger = logging.getLogger(__name__)
+
+
+async def _recover_stale_documents() -> None:
+    try:
+        async with SessionLocal() as session:
+            recovered_count = await recover_stale_pending_documents(
+                session=session,
+                timeout_seconds=settings.document_pending_timeout_seconds,
+            )
+
+        logger.info(
+            "Document recovery completed. Recovered %s stale document(s).",
+            recovered_count,
+        )
+
+    except Exception:
+        logger.exception("Document recovery failed. The application will continue running.")
+
+
+async def _periodic_document_recovery() -> None:
+    while True:
+        await asyncio.sleep(settings.document_recovery_interval_seconds)
+        await _recover_stale_documents()
 
 
 @asynccontextmanager
@@ -21,8 +46,23 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "GEMINI_API_KEY is not configured. AI document ingestion and workspace chat "
             "work only when a valid Gemini API token is set."
         )
-    yield
-    await engine.dispose()
+
+    await _recover_stale_documents()
+
+    recovery_task = asyncio.create_task(
+        _periodic_document_recovery(),
+        name="periodic-document-recovery",
+    )
+
+    try:
+        yield
+    finally:
+        recovery_task.cancel()
+
+        with suppress(asyncio.CancelledError):
+            await recovery_task
+
+        await engine.dispose()
 
 
 def create_app() -> FastAPI:
