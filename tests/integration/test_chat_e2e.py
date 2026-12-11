@@ -1,5 +1,7 @@
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -14,6 +16,7 @@ from app.models.chat_message import WorkspaceChatMessage
 from app.models.document import Document, DocumentStatus
 from app.models.document_chunk import EMBEDDING_DIMENSIONS, DocumentChunk
 from app.models.user import User
+from app.services import chat_rate_limit
 from app.services.ai import (
     NO_RELEVANT_CONTEXT_ANSWER,
     AssembledPrompt,
@@ -290,7 +293,7 @@ async def test_chat_limit_per_workspace_returns_409(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "chat_max_per_workspace", 2)
+    monkeypatch.setattr(settings, "max_chats_per_workspace", 2)
     user = await create_user(db_session)
     headers = await _headers(db_session, user)
     workspace = await create_workspace(db_session, owner_id=user.id)
@@ -316,13 +319,29 @@ async def test_document_limit_per_workspace_returns_409_without_storing_file(
     fake_storage: FakeStorage,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "workspace_max_documents", 1)
+    monkeypatch.setattr(settings, "max_documents_per_workspace", 2)
     user = await create_user(db_session)
     headers = await _headers(db_session, user)
     workspace = await create_workspace(db_session, owner_id=user.id)
     other_workspace = await create_workspace(db_session, owner_id=user.id, name="Other")
     workspace_id = workspace.id
     other_workspace_id = other_workspace.id
+
+    failed = Document(
+        workspace_id=workspace_id,
+        filename="failed.txt",
+        file_path="documents/failed.txt",
+        status=DocumentStatus.FAILED,
+    )
+    pending = Document(
+        workspace_id=workspace_id,
+        filename="pending.txt",
+        file_path="documents/pending.txt",
+        status=DocumentStatus.PENDING,
+    )
+    db_session.add_all([failed, pending])
+    await db_session.flush()
+    failed_id = failed.id
 
     await _upload(client, headers, workspace_id, "handbook.txt", HANDBOOK)
     rejected = await client.post(
@@ -336,8 +355,16 @@ async def test_document_limit_per_workspace_returns_409_without_storing_file(
     stored_documents = await db_session.scalar(
         select(func.count()).select_from(Document).where(Document.workspace_id == workspace_id)
     )
-    assert stored_documents == 1
+    assert stored_documents == 3
     assert len(fake_storage.files) == 1
+
+    rejected_retry = await client.post(f"/api/v1/documents/{failed_id}/retry", headers=headers)
+    assert rejected_retry.status_code == 409
+    assert rejected_retry.json() == {"detail": "Document limit reached for this workspace"}
+    assert (
+        await db_session.scalar(select(Document.status).where(Document.id == failed_id))
+        == DocumentStatus.FAILED
+    )
     await _upload(client, headers, other_workspace_id, "payroll.txt", PAYROLL)
 
 
@@ -348,7 +375,7 @@ async def test_chat_message_limit_returns_409_and_skips_llm(
     llm: ScriptedLLM,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "chat_max_messages", 4)
+    monkeypatch.setattr(settings, "max_messages_per_chat", 4)
     user = await create_user(db_session)
     headers = await _headers(db_session, user)
     workspace = await create_workspace(db_session, owner_id=user.id)
@@ -377,7 +404,11 @@ async def test_chat_rate_limit_returns_429_per_user(
     llm: ScriptedLLM,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "chat_rate_limit", 2)
+    monkeypatch.setattr(settings, "chat_rate_limit_per_minute", 2)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = start
+    monkeypatch.setattr(chat_rate_limit, "datetime", clock)
     alice = await create_user(db_session, email="alice@example.com", username="alice")
     bob = await create_user(db_session, email="bob@example.com", username="bob")
     alice_headers = await _headers(db_session, alice)
@@ -389,13 +420,20 @@ async def test_chat_rate_limit_returns_429_per_user(
     await _upload(client, alice_headers, alice_ws.id, "handbook.txt", HANDBOOK)
     await _upload(client, bob_headers, bob_ws.id, "handbook.txt", HANDBOOK)
 
-    for question in (VACATION_QUESTION, ROLLOVER_QUESTION):
-        status, _ = await _ask(client, alice_headers, alice_ws.id, alice_chat, question)
-        assert status == 200
+    status, _ = await _ask(client, alice_headers, alice_ws.id, alice_chat, VACATION_QUESTION)
+    assert status == 200
+    clock.now.return_value = start + timedelta(seconds=40)
+    status, _ = await _ask(client, alice_headers, alice_ws.id, alice_chat, ROLLOVER_QUESTION)
+    assert status == 200
 
-    status, limited = await _ask(client, alice_headers, alice_ws.id, alice_chat, VACATION_QUESTION)
+    clock.now.return_value = start + timedelta(seconds=59, milliseconds=250)
+    query_url = f"/api/v1/workspaces/{alice_ws.id}/chat"
+    payload = {"chat_id": alice_chat, "question": VACATION_QUESTION}
+    limited = await client.post(query_url, headers=alice_headers, json=payload)
 
-    assert (status, limited) == (429, {"detail": "Too many requests. Try again later."})
+    assert limited.status_code == 429
+    assert limited.json() == {"detail": "Too many requests. Try again later."}
+    assert limited.headers["Retry-After"] == "1"
     assert len(llm.prompts) == 2
     history = await client.get(
         f"/api/v1/workspaces/{alice_ws.id}/chat/history", headers=alice_headers
@@ -403,3 +441,9 @@ async def test_chat_rate_limit_returns_429_per_user(
     assert len(history.json()) == 4
     status, _ = await _ask(client, bob_headers, bob_ws.id, bob_chat, VACATION_QUESTION)
     assert status == 200
+
+    clock.now.return_value = start + timedelta(minutes=1)
+    assert (await client.post(query_url, headers=alice_headers, json=payload)).status_code == 200
+    limited = await client.post(query_url, headers=alice_headers, json=payload)
+    assert limited.status_code == 429
+    assert limited.headers["Retry-After"] == "40"
