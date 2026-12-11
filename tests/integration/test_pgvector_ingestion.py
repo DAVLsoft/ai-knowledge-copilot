@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_ai_service, get_storage
@@ -22,6 +22,7 @@ from app.services.ai import (
     PgVectorAIService,
     RecursiveTextChunker,
 )
+from app.services.document import process_document
 from app.services.document_errors import DocumentLeaseLostError
 from app.services.storage import LocalStorage
 from tests.integration.factories import PASSWORD, create_user, create_workspace
@@ -422,3 +423,127 @@ async def test_ingest_rejects_lost_processing_token_without_replacing_chunks(
 
     assert doc.status == DocumentStatus.PENDING
     assert doc.processing_token == current_token
+
+
+async def test_ingest_skips_chunk_persistence_when_document_deleted_mid_embedding(
+    db_session: AsyncSession,
+    worker_session: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+
+    file_path = tmp_path / "mid-delete.txt"
+    file_path.write_text("First chunk.\n\nSecond chunk.", encoding="utf-8")
+
+    doc = await _create_document_record(
+        db_session,
+        workspace_id=workspace.id,
+        file_path=file_path,
+        filename="mid-delete.txt",
+    )
+
+    class DeleteMidEmbeddingProvider:
+        def __init__(self) -> None:
+            self._delegate = DeterministicEmbeddingProvider(dimensions=EMBEDDING_DIMENSIONS)
+            self._deleted = False
+
+        async def embed_batch(
+            self,
+            texts: Sequence[str],
+            *,
+            task_type: EmbeddingTaskType = EmbeddingTaskType.RETRIEVAL_DOCUMENT,
+        ) -> list[list[float]]:
+            if not self._deleted:
+                self._deleted = True
+                async with worker_session() as delete_session, delete_session.begin():
+                    await delete_session.execute(delete(Document).where(Document.id == doc.id))
+            return await self._delegate.embed_batch(texts, task_type=task_type)
+
+    embedder = BatchedEmbeddingService(
+        DeleteMidEmbeddingProvider(),
+        batch_size=2,
+        dimensions=EMBEDDING_DIMENSIONS,
+    )
+    service = PgVectorAIService(
+        session_factory=worker_session,
+        embedder=embedder,
+        chunker=RecursiveTextChunker(chunk_size=16, chunk_overlap=0),
+    )
+
+    result = await service.ingest_document(
+        document_id=doc.id,
+        workspace_id=workspace.id,
+        file_path=file_path,
+        filename="mid-delete.txt",
+    )
+
+    assert result.chunk_count == 0
+    chunks = (
+        await db_session.scalars(select(DocumentChunk).where(DocumentChunk.document_id == doc.id))
+    ).all()
+    assert chunks == []
+
+
+async def test_process_document_handles_document_deletion_mid_ingestion(
+    db_session: AsyncSession,
+    worker_session: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    storage = LocalStorage(tmp_path)
+    storage_key = "documents/active-delete.txt"
+    await storage.save(storage_key, b"Content deleted during active embedding.")
+
+    doc = Document(
+        workspace_id=workspace.id,
+        filename="active-delete.txt",
+        file_path=storage_key,
+        status=DocumentStatus.PENDING,
+    )
+    db_session.add(doc)
+    await db_session.commit()
+    await db_session.refresh(doc)
+
+    class DeleteMidEmbeddingProvider:
+        def __init__(self) -> None:
+            self._delegate = DeterministicEmbeddingProvider(dimensions=EMBEDDING_DIMENSIONS)
+            self._deleted = False
+
+        async def embed_batch(
+            self,
+            texts: Sequence[str],
+            *,
+            task_type: EmbeddingTaskType = EmbeddingTaskType.RETRIEVAL_DOCUMENT,
+        ) -> list[list[float]]:
+            if not self._deleted:
+                self._deleted = True
+                async with worker_session() as delete_session, delete_session.begin():
+                    await delete_session.execute(delete(Document).where(Document.id == doc.id))
+            return await self._delegate.embed_batch(texts, task_type=task_type)
+
+    embedder = BatchedEmbeddingService(
+        DeleteMidEmbeddingProvider(),
+        batch_size=2,
+        dimensions=EMBEDDING_DIMENSIONS,
+    )
+    service = PgVectorAIService(
+        session_factory=worker_session,
+        embedder=embedder,
+        chunker=RecursiveTextChunker(chunk_size=16, chunk_overlap=0),
+    )
+
+    await process_document(doc.id, service, storage)
+
+    assert (
+        await db_session.scalar(
+            select(Document.id)
+            .where(Document.id == doc.id)
+            .execution_options(populate_existing=True)
+        )
+    ) is None
+    chunks = (
+        await db_session.scalars(select(DocumentChunk).where(DocumentChunk.document_id == doc.id))
+    ).all()
+    assert chunks == []

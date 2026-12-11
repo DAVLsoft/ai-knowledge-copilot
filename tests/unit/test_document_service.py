@@ -18,7 +18,14 @@ from app.core.errors import (
     WorkspaceNotFoundError,
 )
 from app.models.document import Document, DocumentStatus
-from app.services.ai import AIService, DocumentParsingError
+from app.models.document_chunk import EMBEDDING_DIMENSIONS
+from app.services.ai import (
+    AIService,
+    BatchedEmbeddingService,
+    DeterministicEmbeddingProvider,
+    DocumentParsingError,
+    PgVectorAIService,
+)
 from app.services.document_errors import DocumentLeaseLostError
 from app.services.storage import LocalStorage, StorageBackend
 
@@ -1285,3 +1292,60 @@ async def test_recover_stale_pending_documents_rolls_back_on_error(
         session.commit.assert_not_awaited()
     else:
         session.commit.assert_awaited_once()
+
+
+async def test_process_document_handles_deletion_during_pgvector_ingestion(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: StorageBackend,
+) -> None:
+    document = Document(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        filename="report.txt",
+        file_path="documents/report.txt",
+        status=DocumentStatus.PENDING,
+    )
+    await storage.save(document.file_path, b"Searchable document content for embedding.")
+
+    worker_session = make_session()
+    worker_session.execute = AsyncMock(return_value=make_claim_result(document))
+    worker_ctx = MagicMock()
+    worker_ctx.__aenter__ = AsyncMock(return_value=worker_session)
+    worker_ctx.__aexit__ = AsyncMock(return_value=None)
+
+    ai_db_session = make_session()
+    missing_doc_result = MagicMock()
+    missing_doc_result.scalar_one_or_none.return_value = None
+    ai_db_session.execute = AsyncMock(return_value=missing_doc_result)
+    ai_db_session.add_all = MagicMock()
+    ai_begin_ctx = MagicMock()
+    ai_begin_ctx.__aenter__ = AsyncMock(return_value=None)
+    ai_begin_ctx.__aexit__ = AsyncMock(return_value=None)
+    ai_db_session.begin = MagicMock(return_value=ai_begin_ctx)
+
+    ai_session_ctx = MagicMock()
+    ai_session_ctx.__aenter__ = AsyncMock(return_value=ai_db_session)
+    ai_session_ctx.__aexit__ = AsyncMock(return_value=None)
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=worker_ctx),
+    )
+
+    embedder = BatchedEmbeddingService(
+        DeterministicEmbeddingProvider(dimensions=EMBEDDING_DIMENSIONS)
+    )
+    ai_service = PgVectorAIService(
+        session_factory=MagicMock(return_value=ai_session_ctx),
+        embedder=embedder,
+    )
+
+    await document_service.process_document(document.id, ai_service, storage)
+
+    # Existence check ran inside PgVectorAIService, no chunks inserted, no final status update.
+    ai_db_session.execute.assert_awaited_once()
+    ai_db_session.add_all.assert_not_called()
+    worker_session.execute.assert_awaited_once()
+    worker_session.commit.assert_awaited_once()
+    worker_session.rollback.assert_not_awaited()
