@@ -599,7 +599,13 @@ async def test_retry_document_clears_processing_token(
         processing_token=processing_token,
     )
 
-    session.scalar = AsyncMock(return_value=document)
+    session.scalar = AsyncMock(
+        side_effect=[
+            document.workspace_id,
+            document,
+            0,
+        ]
+    )
 
     result = await document_service.retry_document(
         session=cast(AsyncSession, session),
@@ -612,7 +618,7 @@ async def test_retry_document_clears_processing_token(
     assert document.failure_reason is None
     assert document.processing_token is None
 
-    session.scalar.assert_awaited_once()
+    assert session.scalar.await_count == 3
     session.flush.assert_awaited_once()
     session.refresh.assert_awaited_once_with(document)
     session.commit.assert_awaited_once()
