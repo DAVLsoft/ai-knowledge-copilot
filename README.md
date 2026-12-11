@@ -199,13 +199,14 @@ Rules of thumb:
 
 ## Configuration
 
-All settings come from **environment variables**, defined in [`app/core/config.py`](app/core/config.py). Locally they are loaded from the `.env` file.
+Application settings come from **environment variables**, defined in [`app/core/config.py`](app/core/config.py). Locally they are loaded from the `.env` file.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `ENVIRONMENT` | `local`, `staging` or `production` (Swagger UI is disabled in `production`) | `local` |
 | `DEBUG` | Enables SQL logging | `false` |
 | `BACKEND_CORS_ORIGINS` | JSON list of allowed browser origins | `[]` |
+| `FORWARDED_ALLOW_IPS` | Comma-separated proxy addresses or networks whose forwarded headers Uvicorn trusts | Empty in Docker |
 | `POSTGRES_HOST` | Database host | `localhost` |
 | `POSTGRES_PORT` | Database port | `5432` |
 | `POSTGRES_USER` | Database user | **required** |
@@ -231,11 +232,16 @@ Default values are defined in [`app/core/config.py`](app/core/config.py) and mir
 | `LLM_MAX_OUTPUT_TOKENS` | Maximum tokens generated per answer | `1024` |
 | `LLM_MAX_HISTORY_MESSAGES` / `LLM_MAX_HISTORY_CHARS` | Recent chat turns and character budget included in prompt | `10` / `6000` |
 | `WORKSPACE_MAX_PER_USER` | Maximum workspaces owned by a single user (`409` on exceed) | `3` |
-| `WORKSPACE_MAX_DOCUMENTS` | Maximum documents per workspace (`409` on exceed) | `10` |
-| `CHAT_MAX_PER_WORKSPACE` | Maximum chat sessions per workspace (`409` on exceed) | `10` |
-| `CHAT_MAX_MESSAGES` | Maximum persisted messages per chat session (`409` on exceed) | `200` |
-| `CHAT_RATE_LIMIT` / `CHAT_RATE_LIMIT_WINDOW_SECONDS` | Per-user chat requests allowed per sliding window (`429` on exceed) | `15` / `50`s |
-| `AUTH_LOGIN_RATE_LIMIT` / `AUTH_REGISTER_RATE_LIMIT` | Per-IP auth requests per `AUTH_RATE_LIMIT_WINDOW_SECONDS` (`60`s) | `5` / `3` |
+| `MAX_DOCUMENTS_PER_WORKSPACE` | Maximum pending or processed documents per workspace (`409` on exceed) | `10` |
+| `MAX_CHATS_PER_WORKSPACE` | Maximum chat sessions per workspace (`409` on exceed) | `10` |
+| `MAX_MESSAGES_PER_CHAT` | Maximum persisted messages per chat session (`409` on exceed) | `200` |
+| `CHAT_RATE_LIMIT_PER_MINUTE` | Per-user chat requests in a rolling 60-second window (`429` with `Retry-After` on exceed) | `15` |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | Fixed-window duration for login, registration, and refresh | `60` |
+| `AUTH_LOGIN_RATE_LIMIT` / `AUTH_REGISTER_RATE_LIMIT` / `AUTH_REFRESH_RATE_LIMIT` | Independent per-IP limits for login, registration, and refresh (`429` on exceed) | `5` / `3` / `10` |
+| `DOCUMENT_RATE_LIMIT_WINDOW_SECONDS` | Fixed-window duration for document upload and retry | `60` |
+| `DOCUMENT_UPLOAD_RATE_LIMIT` / `DOCUMENT_RETRY_RATE_LIMIT` | Independent per-user limits for document upload and retry (`429` on exceed) | `10` / `5` |
+
+A fixed window starts with the first request for that operation and client. The first request after the window expires resets the counter. Chat queries count requests in the last 60 seconds.
 
 Code-enforced payload bounds: maximum document upload size is `10 MB` ([`app/services/document.py`](app/services/document.py)), and maximum chat question length is `4000` characters ([`app/schemas/workspace.py`](app/schemas/workspace.py)).
 
@@ -243,6 +249,7 @@ Important:
 
 - `.env` is in `.gitignore`. **Never commit secrets.** Only `.env.example` (with fake values) is committed.
 - Inside Docker Compose, `POSTGRES_HOST` is automatically set to `db` (the name of the database container), so you do not need to change it.
+- For direct Docker access, leave `FORWARDED_ALLOW_IPS` empty. When running behind a reverse proxy, set it to the trusted proxy addresses or networks. Docker Compose passes the value from `.env` to Uvicorn.
 - If a required variable is missing, the app (and `docker compose`) refuses to start. This is intentional.
 
 ---
@@ -276,6 +283,14 @@ uv run alembic history
 6. Commit the model change **and** the migration file together.
 
 With Docker Compose, migrations run automatically: the `migrate` container applies them before the app starts.
+
+### Cleaning up session and rate-limit records
+
+Run this command periodically from a scheduler. It removes expired or revoked refresh tokens and rate-limit counters older than both fixed windows. Unexpired, unrevoked tokens are retained for refresh-token reuse detection.
+
+```bash
+uv run python -m app.services.maintenance
+```
 
 ---
 
