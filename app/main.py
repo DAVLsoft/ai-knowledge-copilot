@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.deps import close_http_client, init_http_client
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.db.session import SessionLocal, engine
@@ -40,28 +41,33 @@ async def _periodic_document_recovery() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.embedding_provider == "gemini" and not settings.has_gemini_api_key:
         logger.warning(
             "GEMINI_API_KEY is not configured. AI document ingestion and workspace chat "
             "work only when a valid Gemini API token is set."
         )
 
-    await _recover_stale_documents()
-
-    recovery_task = asyncio.create_task(
-        _periodic_document_recovery(),
-        name="periodic-document-recovery",
-    )
+    app.state.http_client = init_http_client()
+    recovery_task: asyncio.Task[None] | None = None
 
     try:
+        await _recover_stale_documents()
+
+        recovery_task = asyncio.create_task(
+            _periodic_document_recovery(),
+            name="periodic-document-recovery",
+        )
+
         yield
     finally:
-        recovery_task.cancel()
+        if recovery_task is not None:
+            recovery_task.cancel()
 
-        with suppress(asyncio.CancelledError):
-            await recovery_task
+            with suppress(asyncio.CancelledError):
+                await recovery_task
 
+        await close_http_client()
         await engine.dispose()
 
 

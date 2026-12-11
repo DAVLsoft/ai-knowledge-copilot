@@ -4,6 +4,7 @@ from functools import lru_cache
 from typing import Annotated
 from uuid import UUID
 
+import httpx
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt.exceptions import InvalidTokenError
@@ -44,6 +45,39 @@ class AuthenticatedUser:
     session_id: UUID
 
 
+@dataclass
+class _HttpClientState:
+    client: httpx.AsyncClient | None = None
+
+
+_http_client_state = _HttpClientState()
+
+
+def _clear_ai_caches() -> None:
+    get_ai_service.cache_clear()
+    get_embedding_service.cache_clear()
+    get_llm_provider.cache_clear()
+
+
+def get_http_client() -> httpx.AsyncClient:
+    if _http_client_state.client is None or _http_client_state.client.is_closed:
+        _http_client_state.client = httpx.AsyncClient()
+    return _http_client_state.client
+
+
+def init_http_client() -> httpx.AsyncClient:
+    _clear_ai_caches()
+    return get_http_client()
+
+
+async def close_http_client() -> None:
+    client = _http_client_state.client
+    _http_client_state.client = None
+    _clear_ai_caches()
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
 def get_storage() -> StorageBackend:
     return LocalStorage(settings.uploads_dir)
 
@@ -60,6 +94,7 @@ def get_embedding_service() -> BatchedEmbeddingService:
             dimensions=EMBEDDING_DIMENSIONS,
             base_url=settings.gemini_base_url,
             timeout_seconds=settings.embedding_timeout_seconds,
+            http_client=get_http_client(),
         )
     else:
         provider = DeterministicEmbeddingProvider(dimensions=EMBEDDING_DIMENSIONS)
@@ -87,6 +122,7 @@ def get_llm_provider() -> LLMProvider:
             timeout_seconds=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
             base_delay_seconds=settings.llm_retry_base_delay,
+            http_client=get_http_client(),
         )
     return DeterministicLLMProvider()
 
