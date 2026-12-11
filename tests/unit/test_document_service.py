@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -6,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import UploadFile
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.services.document as document_service
@@ -17,6 +19,7 @@ from app.core.errors import (
 )
 from app.models.document import Document, DocumentStatus
 from app.services.ai import AIService, DocumentParsingError
+from app.services.document_errors import DocumentLeaseLostError
 from app.services.storage import LocalStorage, StorageBackend
 
 
@@ -205,6 +208,10 @@ async def test_process_document(
 
     call_kwargs = ai_service.ingest_document.await_args.kwargs
 
+    claim_statement = session.execute.await_args_list[0].args[0]
+    claim_params = claim_statement.compile().params
+
+    assert call_kwargs["processing_token"] == claim_params["processing_token"]
     assert call_kwargs["document_id"] == document.id
     assert call_kwargs["workspace_id"] == document.workspace_id
     assert call_kwargs["filename"] == document.filename
@@ -346,6 +353,239 @@ async def test_process_document_skips_already_claimed_document(
     assert "documents.id =" in where_clause
     assert "documents.status =" in where_clause
     assert "documents.processing_token IS NULL" in where_clause
+
+    session_context.__aexit__.assert_awaited_once()
+
+
+async def test_process_document_skips_final_update_when_lease_is_lost(
+    monkeypatch: pytest.MonkeyPatch,
+    session: MagicMock,
+    storage: StorageBackend,
+) -> None:
+    document = Document(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        filename="report.txt",
+        file_path="documents/report.txt",
+        status=DocumentStatus.PENDING,
+    )
+
+    await storage.save(document.file_path, b"Test document content")
+
+    session.execute = AsyncMock(
+        return_value=make_claim_result(document),
+    )
+
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = session
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    ai_service = MagicMock()
+    ai_service.ingest_document = AsyncMock(
+        side_effect=DocumentLeaseLostError(
+            "Document processing lease has been lost"
+        ),
+    )
+
+    await document_service.process_document(
+        document.id,
+        cast(AIService, ai_service),
+        storage,
+    )
+
+    ai_service.ingest_document.assert_awaited_once()
+
+    assert session.execute.await_count == 1
+    assert session.commit.await_count == 1
+
+    session.rollback.assert_not_awaited()
+    session_context.__aexit__.assert_awaited_once()
+
+
+async def test_heartbeat_document_lease_renews_matching_token(
+    monkeypatch: pytest.MonkeyPatch,
+    session: MagicMock,
+) -> None:
+    document_id = uuid.uuid4()
+    processing_token = uuid.uuid4()
+
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = document_id
+    session.execute = AsyncMock(return_value=result)
+
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = session
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    monkeypatch.setattr(
+        document_service.asyncio,
+        "sleep",
+        AsyncMock(
+            side_effect=[None, asyncio.CancelledError()],
+        ),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await document_service._heartbeat_document_lease(
+            document_id,
+            processing_token,
+        )
+
+    session.execute.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_awaited()
+
+    statement = session.execute.await_args.args[0]
+    statement_sql = str(statement)
+
+    assert "documents.id =" in statement_sql
+    assert "documents.status =" in statement_sql
+    assert "documents.processing_token =" in statement_sql
+    assert "updated_at" in statement_sql
+
+    params = statement.compile().params
+
+    assert document_id in params.values()
+    assert processing_token in params.values()
+
+    session_context.__aexit__.assert_awaited_once()
+
+
+async def test_heartbeat_document_lease_raises_when_token_is_lost(
+    monkeypatch: pytest.MonkeyPatch,
+    session: MagicMock,
+) -> None:
+    document_id = uuid.uuid4()
+    processing_token = uuid.uuid4()
+
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    session.execute = AsyncMock(return_value=result)
+
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = session
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    monkeypatch.setattr(
+        document_service.asyncio,
+        "sleep",
+        AsyncMock(return_value=None),
+    )
+
+    with pytest.raises(
+        DocumentLeaseLostError,
+        match="lease has been lost",
+    ):
+        await document_service._heartbeat_document_lease(
+            document_id,
+            processing_token,
+        )
+
+    session.execute.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_awaited()
+
+    statement = session.execute.await_args.args[0]
+    params = statement.compile().params
+
+    assert document_id in params.values()
+    assert processing_token in params.values()
+
+    session_context.__aexit__.assert_awaited_once()
+
+
+
+async def test_process_document_cancels_ingestion_when_heartbeat_lease_is_lost(
+    monkeypatch: pytest.MonkeyPatch,
+    session: MagicMock,
+    storage: StorageBackend,
+) -> None:
+    document = Document(
+        id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        filename="report.txt",
+        file_path="documents/report.txt",
+        status=DocumentStatus.PENDING,
+    )
+
+    await storage.save(document.file_path, b"Test document content")
+
+    session.execute = AsyncMock(
+        return_value=make_claim_result(document),
+    )
+
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = session
+
+    monkeypatch.setattr(
+        document_service,
+        "SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    ingestion_started = asyncio.Event()
+    ingestion_cancelled = asyncio.Event()
+
+    async def blocked_ingestion(**kwargs: object) -> None:
+        ingestion_started.set()
+
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            ingestion_cancelled.set()
+            raise
+
+
+    async def lose_lease(
+        document_id: uuid.UUID,
+        processing_token: uuid.UUID,
+    ) -> None:
+        await ingestion_started.wait()
+
+        raise DocumentLeaseLostError(
+            "Document processing lease has been lost"
+        )
+
+    monkeypatch.setattr(
+        document_service,
+        "_heartbeat_document_lease",
+        lose_lease,
+    )
+
+    ai_service = MagicMock()
+    ai_service.ingest_document = AsyncMock(
+        side_effect=blocked_ingestion,
+    )
+
+    await document_service.process_document(
+        document.id,
+        cast(AIService, ai_service),
+        storage,
+    )
+
+    ai_service.ingest_document.assert_awaited_once()
+
+    assert ingestion_started.is_set()
+    assert ingestion_cancelled.is_set()
+
+    session.execute.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_awaited()
 
     session_context.__aexit__.assert_awaited_once()
 
@@ -924,9 +1164,22 @@ async def test_recover_stale_pending_documents_returns_count(
     recovered_ids: list[uuid.UUID],
     expected_count: int,
 ) -> None:
-    result = MagicMock()
-    result.scalars.return_value.all.return_value = recovered_ids
-    session.execute.return_value = result
+    stale_documents = [
+        (document_id, uuid.uuid4())
+        for document_id in recovered_ids
+    ]
+
+    select_result = MagicMock()
+    select_result.all.return_value = stale_documents
+
+    update_results = []
+
+    for document_id, _ in stale_documents:
+        update_result = MagicMock()
+        update_result.scalar_one_or_none.return_value = document_id
+        update_results.append(update_result)
+
+    session.execute.side_effect = [select_result, *update_results]
 
     count = await document_service.recover_stale_pending_documents(
         cast(AsyncSession, session),
@@ -934,21 +1187,80 @@ async def test_recover_stale_pending_documents_returns_count(
     )
 
     assert count == expected_count
-    session.execute.assert_awaited_once()
+    assert session.execute.await_count == 1 + expected_count
     session.commit.assert_awaited_once()
     session.rollback.assert_not_awaited()
 
-    statement = str(session.execute.await_args.args[0])
-    assert "documents.status" in statement
-    assert "documents.updated_at" in statement
-    assert "RETURNING documents.id" in statement
+    select_statement = session.execute.await_args_list[0].args[0]
+    select_sql = str(
+        select_statement.compile(dialect=postgresql.dialect())
+    )
 
-    params = session.execute.await_args.args[0].compile().params
+    assert "documents.status" in select_sql
+    assert "documents.updated_at" in select_sql
+    assert "documents.processing_token" in select_sql
+    assert "FOR UPDATE SKIP LOCKED" in select_sql
 
-    assert params["status"] == DocumentStatus.FAILED
-    assert params["processing_token"] is None
-    assert params["failure_reason"] is not None
-    assert params["updated_at"] is not None
+    for (document_id, processing_token), call in zip(
+        stale_documents,
+        session.execute.await_args_list[1:],
+        strict=True,
+    ):
+        statement = call.args[0]
+        statement_sql = str(
+            statement.compile(dialect=postgresql.dialect())
+        )
+
+        assert "IS NOT DISTINCT FROM" in statement_sql
+        assert "RETURNING documents.id" in statement_sql
+
+        params = statement.compile().params
+
+        assert params["status"] == DocumentStatus.FAILED
+        assert params["processing_token"] is None
+        assert params["failure_reason"] is not None
+        assert params["updated_at"] is not None
+
+        assert document_id in params.values()
+        assert processing_token in params.values()
+
+async def test_recover_stale_pending_documents_skips_changed_token(
+    session: MagicMock,
+) -> None:
+    document_id = uuid.uuid4()
+    stale_token = uuid.uuid4()
+
+    select_result = MagicMock()
+    select_result.all.return_value = [(document_id, stale_token)]
+
+    update_result = MagicMock()
+    update_result.scalar_one_or_none.return_value = None
+
+    session.execute.side_effect = [select_result, update_result]
+
+    count = await document_service.recover_stale_pending_documents(
+        cast(AsyncSession, session),
+        timeout_seconds=300,
+    )
+
+    assert count == 0
+
+    assert session.execute.await_count == 2
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_awaited()
+
+    update_statement = session.execute.await_args_list[1].args[0]
+
+    update_sql = str(
+        update_statement.compile(dialect=postgresql.dialect())
+    )
+
+    assert "IS NOT DISTINCT FROM" in update_sql
+
+    params = update_statement.compile().params
+
+    assert document_id in params.values()
+    assert stale_token in params.values()
 
 
 @pytest.mark.parametrize("failure_at", ["execute", "commit"])

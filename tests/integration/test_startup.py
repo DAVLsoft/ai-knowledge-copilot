@@ -1,17 +1,19 @@
 import asyncio
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import settings
 from app.main import app, lifespan
 from app.models.document import Document, DocumentStatus
+from app.models.user import User
 from tests.integration.factories import create_user, create_workspace
 
 
@@ -68,65 +70,103 @@ async def test_startup_recovers_stale_pending_documents(
     assert documents["fresh.txt"].failure_reason is None
 
 
+
 async def test_periodic_recovery_marks_documents_stale_after_startup(
-    db_session: AsyncSession,
+    engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "document_recovery_interval_seconds", 0.05)
 
-    user = await create_user(db_session)
-    workspace = await create_workspace(db_session, owner_id=user.id)
-
-    document = Document(
-        workspace_id=workspace.id,
-        filename="becomes-stale.txt",
-        file_path="documents/becomes-stale.txt",
-        status=DocumentStatus.PENDING,
-    )
-
-    db_session.add(document)
-    await db_session.commit()
-    await db_session.refresh(document)
-
     factory = async_sessionmaker(
-        db_session.bind,
+        engine,
         expire_on_commit=False,
-        join_transaction_mode="create_savepoint",
+        autoflush=False,
     )
 
     monkeypatch.setattr("app.main.SessionLocal", factory)
 
-    async with lifespan(app):
-        await db_session.refresh(document)
-        assert document.status.value == "pending"
+    user_id: uuid.UUID | None = None
 
-        stale_time = datetime.now(UTC) - timedelta(
-            seconds=settings.document_pending_timeout_seconds + 60
-        )
+    try:
+        async with factory() as setup_session:
+            user = await create_user(setup_session)
+            user_id = user.id
 
-        await db_session.execute(
-            update(Document).where(Document.id == document.id).values(updated_at=stale_time)
-        )
-        await db_session.commit()
+            workspace = await create_workspace(
+                setup_session,
+                owner_id=user.id,
+            )
 
-        async def wait_for_recovery() -> None:
-            for _ in range(100):
-                await db_session.refresh(document)
+            document = Document(
+                workspace_id=workspace.id,
+                filename="becomes-stale.txt",
+                file_path="documents/becomes-stale.txt",
+                status=DocumentStatus.PENDING,
+            )
 
-                if document.status == DocumentStatus.FAILED:
-                    return
+            setup_session.add(document)
+            await setup_session.commit()
 
-                await asyncio.sleep(0.02)
+            document_id = document.id
 
-            pytest.fail("Periodic recovery did not mark the document as failed")
+        async with lifespan(app):
+            async with factory() as session:
+                document = await session.get(Document, document_id)
 
-        await asyncio.wait_for(wait_for_recovery(), timeout=3.0)
+                assert document is not None
+                assert document.status == DocumentStatus.PENDING
 
-    await db_session.refresh(document)
+            stale_time = datetime.now(UTC) - timedelta(
+                seconds=settings.document_pending_timeout_seconds + 60
+            )
 
-    assert document.status == DocumentStatus.FAILED
-    assert document.failure_reason is not None
-    assert "timed out" in document.failure_reason.lower()
+            async with factory() as session:
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == document_id)
+                    .values(updated_at=stale_time)
+                )
+                await session.commit()
+
+            async def wait_for_recovery() -> str | None:
+                for _ in range(100):
+                    async with factory() as session:
+                        document = await session.get(Document, document_id)
+
+                        if (
+                            document is not None
+                            and document.status == DocumentStatus.FAILED
+                        ):
+                            return document.failure_reason
+
+                    await asyncio.sleep(0.02)
+
+                pytest.fail(
+                    "Periodic recovery did not mark the document as failed"
+                )
+
+            failure_reason = await asyncio.wait_for(
+                wait_for_recovery(),
+                timeout=3.0,
+            )
+
+        assert failure_reason is not None
+        assert "timed out" in failure_reason.lower()
+
+        async with factory() as session:
+            document = await session.get(Document, document_id)
+
+            assert document is not None
+            assert document.status == DocumentStatus.FAILED
+            assert document.failure_reason == failure_reason
+
+    finally:
+        if user_id is not None:
+            async with factory() as cleanup_session:
+                await cleanup_session.execute(
+                    delete(User).where(User.id == user_id)
+                )
+                await cleanup_session.commit()
 
 
 async def test_periodic_recovery_continues_after_database_error(

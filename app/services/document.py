@@ -27,6 +27,7 @@ from app.models.document import Document, DocumentStatus
 from app.models.workspace import Workspace
 from app.services.ai import SUPPORTED_EXTENSIONS, AIService, DocumentParsingError
 from app.services.ai.extractors import extract_segments_from_bytes
+from app.services.document_errors import DocumentLeaseLostError
 from app.services.storage import StorageBackend
 
 logger = logging.getLogger(__name__)
@@ -177,15 +178,110 @@ async def process_document(
         if document is None:
             return
 
-        await _ingest_document(
-            session=session,
-            document_id=document_id,
-            workspace_id=document["workspace_id"],
-            filename=document["filename"],
-            file_path=document["file_path"],
-            processing_token=processing_token,
-            ai_service=ai_service,
-            storage=storage,
+        ingestion_task = asyncio.create_task(
+            _ingest_document(
+                session=session,
+                document_id=document_id,
+                workspace_id=document["workspace_id"],
+                filename=document["filename"],
+                file_path=document["file_path"],
+                processing_token=processing_token,
+                ai_service=ai_service,
+                storage=storage,
+            ),
+            name=f"document-ingestion-{document_id}",
+        )
+
+        heartbeat_task = asyncio.create_task(
+            _heartbeat_document_lease(
+                document_id=document_id,
+                processing_token=processing_token,
+            ),
+            name=f"document-heartbeat-{document_id}",
+        )
+
+
+        try:
+            done, _ = await asyncio.wait(
+                (ingestion_task, heartbeat_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+
+            if ingestion_task in done:
+                await ingestion_task
+            else:
+                await heartbeat_task
+                raise RuntimeError(
+                    "Document heartbeat stopped unexpectedly"
+                )
+
+        except DocumentLeaseLostError:
+            logger.info(
+                "Document processing lease lost for %s. "
+                "Cancelling stale worker.",
+                document_id,
+            )
+
+        finally:
+            heartbeat_task.cancel()
+
+            if not ingestion_task.done():
+                ingestion_task.cancel()
+
+            await asyncio.gather(
+                heartbeat_task,
+                ingestion_task,
+                return_exceptions=True,
+            )
+
+
+async def _heartbeat_document_lease(
+    document_id: uuid.UUID,
+    processing_token: uuid.UUID,
+) -> None:
+    while True:
+        await asyncio.sleep(
+            settings.document_lease_heartbeat_interval_seconds
+        )
+
+        try:
+            async with SessionLocal() as heartbeat_session:
+                try:
+                    statement = (
+                        update(Document)
+                        .where(
+                            Document.id == document_id,
+                            Document.status == DocumentStatus.PENDING,
+                            Document.processing_token == processing_token,
+                        )
+                        .values(updated_at=datetime.now(UTC))
+                        .returning(Document.id)
+                    )
+
+                    result = await heartbeat_session.execute(statement)
+                    renewed_document_id = result.scalar_one_or_none()
+
+                    await heartbeat_session.commit()
+
+                except Exception:
+                    await heartbeat_session.rollback()
+                    raise
+
+        except Exception:
+            logger.exception(
+                "Failed to renew processing lease for document %s",
+                document_id,
+            )
+            continue
+
+        if renewed_document_id is None:
+            raise DocumentLeaseLostError(
+                "Document processing lease has been lost"
+            )
+
+        logger.debug(
+            "Processing lease renewed for document %s",
+            document_id,
         )
 
 
@@ -204,21 +300,38 @@ async def _ingest_document(
     try:
         file_content = await storage.read(file_path)
 
-        with tempfile.TemporaryDirectory(prefix="ai-knowledge-copilot-") as temp_dir:
+        with tempfile.TemporaryDirectory(
+            prefix="ai-knowledge-copilot-"
+        ) as temp_dir:
             suffix = Path(filename).suffix.lower()
             temp_path = Path(temp_dir) / f"document{suffix}"
 
-            await asyncio.to_thread(temp_path.write_bytes, file_content)
+            await asyncio.to_thread(
+                temp_path.write_bytes,
+                file_content,
+            )
 
             await ai_service.ingest_document(
                 document_id=document_id,
                 workspace_id=workspace_id,
                 file_path=temp_path,
                 filename=filename,
+                processing_token=processing_token,
             )
 
+    except DocumentLeaseLostError:
+        logger.info(
+            "Document processing lease lost for %s. "
+            "Skipping stale worker result.",
+            document_id,
+        )
+        raise
+
     except Exception as exc:
-        logger.exception("Document ingestion failed for %s", document_id)
+        logger.exception(
+            "Document ingestion failed for %s",
+            document_id,
+        )
 
         failure_reason = "Document processing failed"
 
@@ -426,32 +539,59 @@ async def recover_stale_pending_documents(
     session: AsyncSession,
     timeout_seconds: int,
 ) -> int:
-    """Mark documents stuck in pending beyond the configured timeout as failed."""
+    """Mark stale pending documents as failed using token-guarded recovery."""
     cutoff = datetime.now(UTC) - timedelta(seconds=timeout_seconds)
 
     failure_reason = (
-        f"Document processing timed out after {timeout_seconds} seconds. Please retry the document."
+        f"Document processing timed out after {timeout_seconds} seconds. "
+        "Please retry the document."
     )[:255]
 
     statement = (
-        update(Document)
+        select(Document.id, Document.processing_token)
         .where(
             Document.status == DocumentStatus.PENDING,
             Document.updated_at < cutoff,
         )
-        .values(
-            status=DocumentStatus.FAILED,
-            failure_reason=failure_reason,
-            processing_token=None,
-            updated_at=datetime.now(UTC),
-        )
-        .returning(Document.id)
+        .with_for_update(skip_locked=True)
     )
+
+    recovered_ids: list[uuid.UUID] = []
 
     try:
         result = await session.execute(statement)
-        recovered_ids = result.scalars().all()
+        stale_documents = result.all()
+
+        recovery_time = datetime.now(UTC)
+
+        for document_id, processing_token in stale_documents:
+            recovery_statement = (
+                update(Document)
+                .where(
+                    Document.id == document_id,
+                    Document.status == DocumentStatus.PENDING,
+                    Document.updated_at < cutoff,
+                    Document.processing_token.is_not_distinct_from(
+                        processing_token
+                    ),
+                )
+                .values(
+                    status=DocumentStatus.FAILED,
+                    failure_reason=failure_reason,
+                    processing_token=None,
+                    updated_at=recovery_time,
+                )
+                .returning(Document.id)
+            )
+
+            recovery_result = await session.execute(recovery_statement)
+            recovered_id = recovery_result.scalar_one_or_none()
+
+            if recovered_id is not None:
+                recovered_ids.append(recovered_id)
+
         await session.commit()
+
     except Exception:
         await session.rollback()
         raise

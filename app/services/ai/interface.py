@@ -14,6 +14,7 @@ class AIService(Protocol):
         workspace_id: UUID,
         file_path: str | Path,
         filename: str,
+        processing_token: UUID | None = None,
     ) -> IngestionResult: ...
 
     async def ask_workspace(

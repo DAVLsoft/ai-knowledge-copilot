@@ -63,6 +63,19 @@ class Settings(BaseSettings):
 
         return self
 
+    @model_validator(mode="after")
+    def validate_document_lease_settings(self) -> "Settings":
+        if (
+            self.document_lease_heartbeat_interval_seconds
+            >= self.document_pending_timeout_seconds
+        ):
+            raise ValueError(
+                "DOCUMENT_LEASE_HEARTBEAT_INTERVAL_SECONDS must be less "
+                "than DOCUMENT_PENDING_TIMEOUT_SECONDS"
+            )
+
+        return self
+
     @property
     def refresh_cookie_max_age(self) -> int:
         if self.auth_refresh_cookie_max_age is not None:
@@ -78,6 +91,7 @@ class Settings(BaseSettings):
 
     document_pending_timeout_seconds: int = Field(default=300, gt=0)
     document_recovery_interval_seconds: int = Field(default=60, gt=0)
+    document_lease_heartbeat_interval_seconds: int = Field(default=60, gt=0)
     db_connect_timeout_seconds: int = Field(default=3, gt=0)
     db_pool_timeout_seconds: int = Field(default=5, gt=0)
     db_query_timeout_seconds: int = Field(default=3, gt=0)

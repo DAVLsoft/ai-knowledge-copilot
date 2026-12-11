@@ -22,6 +22,7 @@ from app.services.ai import (
     PgVectorAIService,
     RecursiveTextChunker,
 )
+from app.services.document_errors import DocumentLeaseLostError
 from app.services.storage import LocalStorage
 from tests.integration.factories import PASSWORD, create_user, create_workspace
 from tests.unit.document_builders import build_pdf_bytes
@@ -319,3 +320,106 @@ async def test_document_upload_and_delete_cascade_chunks_via_api(
     ).all()
     assert remaining_doc1 == []
     assert len(remaining_doc2) == len(doc2_chunks)
+
+
+async def test_ingest_rejects_lost_processing_token_without_replacing_chunks(
+    db_session: AsyncSession,
+    worker_session: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+
+    file_path = tmp_path / "runbook.txt"
+    file_path.write_text(
+        "Original section one.\n\n"
+        "Original section two.\n\n"
+        "Original section three.",
+        encoding="utf-8",
+    )
+
+    doc = await _create_document_record(
+        db_session,
+        workspace_id=workspace.id,
+        file_path=file_path,
+        filename="runbook.txt",
+    )
+
+    embedder = BatchedEmbeddingService(
+        DeterministicEmbeddingProvider(dimensions=EMBEDDING_DIMENSIONS),
+        batch_size=2,
+        dimensions=EMBEDDING_DIMENSIONS,
+    )
+
+    service = PgVectorAIService(
+        session_factory=worker_session,
+        embedder=embedder,
+        chunker=RecursiveTextChunker(chunk_size=5, chunk_overlap=0),
+    )
+
+    # Create existing chunks without a processing token.
+    await service.ingest_document(
+        document_id=doc.id,
+        workspace_id=workspace.id,
+        file_path=file_path,
+        filename="runbook.txt",
+    )
+
+    original_chunks = (
+        await db_session.scalars(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id == doc.id)
+            .order_by(DocumentChunk.chunk_index)
+        )
+    ).all()
+
+    original_snapshot = [
+        (chunk.chunk_index, chunk.content, chunk.metadata_json)
+        for chunk in original_chunks
+    ]
+
+    assert original_snapshot
+
+    # A new worker claims the document with a different token.
+    current_token = uuid.uuid4()
+    stale_token = uuid.uuid4()
+
+    doc.processing_token = current_token
+    await db_session.commit()
+
+    # The old worker attempts to replace the existing chunks.
+    file_path.write_text(
+        "This stale content must never replace the original chunks.",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(DocumentLeaseLostError):
+        await service.ingest_document(
+            document_id=doc.id,
+            workspace_id=workspace.id,
+            file_path=file_path,
+            filename="runbook.txt",
+            processing_token=stale_token,
+        )
+
+    # Existing chunks must remain unchanged.
+    chunks_after = (
+        await db_session.scalars(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id == doc.id)
+            .order_by(DocumentChunk.chunk_index)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+
+    actual_snapshot = [
+        (chunk.chunk_index, chunk.content, chunk.metadata_json)
+        for chunk in chunks_after
+    ]
+
+    assert actual_snapshot == original_snapshot
+
+    await db_session.refresh(doc)
+
+    assert doc.status == DocumentStatus.PENDING
+    assert doc.processing_token == current_token
