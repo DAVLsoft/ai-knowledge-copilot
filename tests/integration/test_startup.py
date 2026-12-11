@@ -96,24 +96,27 @@ async def test_periodic_recovery_marks_documents_stale_after_startup(
                 owner_id=user.id,
             )
 
-            document = Document(
+            created_document = Document(
                 workspace_id=workspace.id,
                 filename="becomes-stale.txt",
                 file_path="documents/becomes-stale.txt",
                 status=DocumentStatus.PENDING,
             )
 
-            setup_session.add(document)
+            setup_session.add(created_document)
             await setup_session.commit()
 
-            document_id = document.id
+            document_id = created_document.id
 
         async with lifespan(app):
             async with factory() as session:
-                document = await session.get(Document, document_id)
+                pending_document = await session.get(
+                    Document,
+                    document_id,
+                )
 
-                assert document is not None
-                assert document.status == DocumentStatus.PENDING
+                assert pending_document is not None
+                assert pending_document.status == DocumentStatus.PENDING
 
             stale_time = datetime.now(UTC) - timedelta(
                 seconds=settings.document_pending_timeout_seconds + 60
@@ -128,10 +131,16 @@ async def test_periodic_recovery_marks_documents_stale_after_startup(
             async def wait_for_recovery() -> str | None:
                 for _ in range(100):
                     async with factory() as session:
-                        document = await session.get(Document, document_id)
+                        recovered_document = await session.get(
+                            Document,
+                            document_id,
+                        )
 
-                        if document is not None and document.status == DocumentStatus.FAILED:
-                            return document.failure_reason
+                        if (
+                            recovered_document is not None
+                            and recovered_document.status == DocumentStatus.FAILED
+                        ):
+                            return recovered_document.failure_reason
 
                     await asyncio.sleep(0.02)
 
@@ -146,11 +155,14 @@ async def test_periodic_recovery_marks_documents_stale_after_startup(
         assert "timed out" in failure_reason.lower()
 
         async with factory() as session:
-            document = await session.get(Document, document_id)
+            final_document = await session.get(
+                Document,
+                document_id,
+            )
 
-            assert document is not None
-            assert document.status == DocumentStatus.FAILED
-            assert document.failure_reason == failure_reason
+            assert final_document is not None
+            assert final_document.status == DocumentStatus.FAILED
+            assert final_document.failure_reason == failure_reason
 
     finally:
         if user_id is not None:

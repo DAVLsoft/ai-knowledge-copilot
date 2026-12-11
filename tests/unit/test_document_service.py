@@ -426,7 +426,7 @@ async def test_heartbeat_document_lease_renews_matching_token(
     )
 
     monkeypatch.setattr(
-        document_service.asyncio,
+        asyncio,
         "sleep",
         AsyncMock(
             side_effect=[None, asyncio.CancelledError()],
@@ -480,7 +480,7 @@ async def test_heartbeat_document_lease_raises_when_token_is_lost(
     )
 
     monkeypatch.setattr(
-        document_service.asyncio,
+        asyncio,
         "sleep",
         AsyncMock(return_value=None),
     )
@@ -1183,7 +1183,8 @@ async def test_recover_stale_pending_documents_returns_count(
     session.rollback.assert_not_awaited()
 
     select_statement = session.execute.await_args_list[0].args[0]
-    select_sql = str(select_statement.compile(dialect=postgresql.dialect()))
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    select_sql = str(select_statement.compile(dialect=dialect))
 
     assert "documents.status" in select_sql
     assert "documents.updated_at" in select_sql
@@ -1196,7 +1197,8 @@ async def test_recover_stale_pending_documents_returns_count(
         strict=True,
     ):
         statement = call.args[0]
-        statement_sql = str(statement.compile(dialect=postgresql.dialect()))
+        dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+        statement_sql = str(statement.compile(dialect=dialect))
 
         assert "IS NOT DISTINCT FROM" in statement_sql
         assert "RETURNING documents.id" in statement_sql
@@ -1239,7 +1241,8 @@ async def test_recover_stale_pending_documents_skips_changed_token(
 
     update_statement = session.execute.await_args_list[1].args[0]
 
-    update_sql = str(update_statement.compile(dialect=postgresql.dialect()))
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    update_sql = str(update_statement.compile(dialect=dialect))
 
     assert "IS NOT DISTINCT FROM" in update_sql
 
