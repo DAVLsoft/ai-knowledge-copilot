@@ -41,7 +41,7 @@ async def create_chat_session(
             )
             or 0
         )
-        if chat_count >= settings.chat_max_per_workspace:
+        if chat_count >= settings.max_chats_per_workspace:
             raise ChatQuotaExceededError("Chat limit reached for this workspace")
 
         chat_session = ChatSession(

@@ -49,7 +49,7 @@ async def ensure_chat_capacity(session: AsyncSession, *, chat_id: UUID) -> int:
         )
         or 0
     )
-    if message_count + TURN_MESSAGE_COUNT > settings.chat_max_messages:
+    if message_count + TURN_MESSAGE_COUNT > settings.max_messages_per_chat:
         raise ChatQuotaExceededError("Message limit reached for this chat")
     return message_count
 
