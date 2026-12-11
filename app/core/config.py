@@ -32,12 +32,10 @@ class Settings(BaseSettings):
     auth_register_rate_limit: int = Field(default=3, gt=0)
 
     workspace_max_per_user: int = Field(default=3, ge=1)
-    workspace_max_documents: int = Field(default=10, ge=1)
-
-    chat_max_per_workspace: int = Field(default=10, ge=1)
-    chat_max_messages: int = Field(default=200, ge=2)
-    chat_rate_limit: int = Field(default=15, gt=0)
-    chat_rate_limit_window_seconds: int = Field(default=50, gt=0)
+    max_documents_per_workspace: int = Field(default=10, ge=1)
+    max_chats_per_workspace: int = Field(default=10, ge=1)
+    max_messages_per_chat: int = Field(default=200, ge=2)
+    chat_rate_limit_per_minute: int = Field(default=15, gt=0)
 
     @field_validator("jwt_secret_key")
     @classmethod

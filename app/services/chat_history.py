@@ -11,8 +11,8 @@ from app.core.errors import ChatQuotaExceededError
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
 from app.models.chat_session import ChatSession
 from app.services.ai import AIService, ChatMessage, ChatRole, WorkspaceAnswer
+from app.services.chat_rate_limit import enforce_chat_rate_limit
 from app.services.chat_session import DEFAULT_CHAT_TITLE, derive_chat_title, get_owned_chat_session
-from app.services.rate_limit import enforce_rate_limit
 
 TURN_MESSAGE_COUNT = 2
 
@@ -56,7 +56,7 @@ async def ensure_chat_capacity(session: AsyncSession, *, chat_id: UUID) -> int:
         )
         or 0
     )
-    if message_count + TURN_MESSAGE_COUNT > settings.chat_max_messages:
+    if message_count + TURN_MESSAGE_COUNT > settings.max_messages_per_chat:
         raise ChatQuotaExceededError("Message limit reached for this chat")
     return message_count
 
@@ -64,12 +64,7 @@ async def ensure_chat_capacity(session: AsyncSession, *, chat_id: UUID) -> int:
 async def submit_message(
     session: AsyncSession, *, chat: ChatSession, user_id: UUID, question: str, ai: AIService
 ) -> WorkspaceAnswer:
-    await enforce_rate_limit(
-        session,
-        key=f"chat:{user_id}",
-        limit=settings.chat_rate_limit,
-        window_seconds=settings.chat_rate_limit_window_seconds,
-    )
+    await enforce_chat_rate_limit(session, user_id=user_id)
     await ensure_chat_capacity(session, chat_id=chat.id)
     messages = await list_recent_messages(session, chat_id=chat.id)
     history = [

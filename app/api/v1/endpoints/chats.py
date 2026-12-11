@@ -116,6 +116,7 @@ async def delete_chat_session(
         HTTPStatus.BAD_GATEWAY,
         HTTPStatus.SERVICE_UNAVAILABLE,
         HTTPStatus.GATEWAY_TIMEOUT,
+        include_retry_after=True,
     ),
 )
 async def submit_chat_message(

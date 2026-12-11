@@ -60,6 +60,7 @@ async def workspace_list(
         HTTPStatus.BAD_GATEWAY,
         HTTPStatus.SERVICE_UNAVAILABLE,
         HTTPStatus.GATEWAY_TIMEOUT,
+        include_retry_after=True,
     ),
 )
 async def query_workspace(

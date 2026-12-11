@@ -89,3 +89,9 @@ class FileTooLargeError(AppError):
 
 class RateLimitExceededError(AppError):
     pass
+
+
+class ChatRateLimitExceededError(RateLimitExceededError):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("Too many requests. Try again later.")
+        self.retry_after = retry_after
