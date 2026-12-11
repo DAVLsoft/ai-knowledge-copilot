@@ -143,8 +143,12 @@ async def test_upload_ingest_ask_returns_and_persists_citations_and_title(
     )
     assert chunk_count == 1
 
-    status, first = await _ask(client, headers, workspace.id, chat_id, VACATION_QUESTION)
-    assert status == 200
+    messages_path = f"/api/v1/chats/{chat_id}/messages"
+    response = await client.post(
+        messages_path, headers=headers, json={"question": VACATION_QUESTION}
+    )
+    assert response.status_code == 200
+    first = response.json()
     citations = first["citations"]
     assert isinstance(citations, list)
     assert len(citations) == 1
@@ -157,7 +161,7 @@ async def test_upload_ingest_ask_returns_and_persists_citations_and_title(
     assert llm.prompts[0].workspace_id == workspace.id
     assert [chunk.document_id for chunk in llm.prompts[0].chunks] == [UUID(document_id)]
 
-    history = await client.get(f"/api/v1/workspaces/{workspace.id}/chat/history", headers=headers)
+    history = await client.get(messages_path, headers=headers)
     assert [(m["role"], m["content"], m["sources"]) for m in history.json()] == [
         ("user", VACATION_QUESTION, []),
         ("assistant", first["answer"], citations),
