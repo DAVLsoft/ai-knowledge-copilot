@@ -65,10 +65,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_document_lease_settings(self) -> "Settings":
-        if (
-            self.document_lease_heartbeat_interval_seconds
-            >= self.document_pending_timeout_seconds
-        ):
+        if self.document_lease_heartbeat_interval_seconds >= self.document_pending_timeout_seconds:
             raise ValueError(
                 "DOCUMENT_LEASE_HEARTBEAT_INTERVAL_SECONDS must be less "
                 "than DOCUMENT_PENDING_TIMEOUT_SECONDS"

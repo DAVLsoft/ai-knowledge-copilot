@@ -70,7 +70,6 @@ async def test_startup_recovers_stale_pending_documents(
     assert documents["fresh.txt"].failure_reason is None
 
 
-
 async def test_periodic_recovery_marks_documents_stale_after_startup(
     engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
@@ -122,9 +121,7 @@ async def test_periodic_recovery_marks_documents_stale_after_startup(
 
             async with factory() as session:
                 await session.execute(
-                    update(Document)
-                    .where(Document.id == document_id)
-                    .values(updated_at=stale_time)
+                    update(Document).where(Document.id == document_id).values(updated_at=stale_time)
                 )
                 await session.commit()
 
@@ -133,17 +130,12 @@ async def test_periodic_recovery_marks_documents_stale_after_startup(
                     async with factory() as session:
                         document = await session.get(Document, document_id)
 
-                        if (
-                            document is not None
-                            and document.status == DocumentStatus.FAILED
-                        ):
+                        if document is not None and document.status == DocumentStatus.FAILED:
                             return document.failure_reason
 
                     await asyncio.sleep(0.02)
 
-                pytest.fail(
-                    "Periodic recovery did not mark the document as failed"
-                )
+                pytest.fail("Periodic recovery did not mark the document as failed")
 
             failure_reason = await asyncio.wait_for(
                 wait_for_recovery(),
@@ -163,9 +155,7 @@ async def test_periodic_recovery_marks_documents_stale_after_startup(
     finally:
         if user_id is not None:
             async with factory() as cleanup_session:
-                await cleanup_session.execute(
-                    delete(User).where(User.id == user_id)
-                )
+                await cleanup_session.execute(delete(User).where(User.id == user_id))
                 await cleanup_session.commit()
 
 

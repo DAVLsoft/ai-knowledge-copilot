@@ -387,9 +387,7 @@ async def test_process_document_skips_final_update_when_lease_is_lost(
 
     ai_service = MagicMock()
     ai_service.ingest_document = AsyncMock(
-        side_effect=DocumentLeaseLostError(
-            "Document processing lease has been lost"
-        ),
+        side_effect=DocumentLeaseLostError("Document processing lease has been lost"),
     )
 
     await document_service.process_document(
@@ -509,7 +507,6 @@ async def test_heartbeat_document_lease_raises_when_token_is_lost(
     session_context.__aexit__.assert_awaited_once()
 
 
-
 async def test_process_document_cancels_ingestion_when_heartbeat_lease_is_lost(
     monkeypatch: pytest.MonkeyPatch,
     session: MagicMock,
@@ -550,16 +547,13 @@ async def test_process_document_cancels_ingestion_when_heartbeat_lease_is_lost(
             ingestion_cancelled.set()
             raise
 
-
     async def lose_lease(
         document_id: uuid.UUID,
         processing_token: uuid.UUID,
     ) -> None:
         await ingestion_started.wait()
 
-        raise DocumentLeaseLostError(
-            "Document processing lease has been lost"
-        )
+        raise DocumentLeaseLostError("Document processing lease has been lost")
 
     monkeypatch.setattr(
         document_service,
@@ -1164,10 +1158,7 @@ async def test_recover_stale_pending_documents_returns_count(
     recovered_ids: list[uuid.UUID],
     expected_count: int,
 ) -> None:
-    stale_documents = [
-        (document_id, uuid.uuid4())
-        for document_id in recovered_ids
-    ]
+    stale_documents = [(document_id, uuid.uuid4()) for document_id in recovered_ids]
 
     select_result = MagicMock()
     select_result.all.return_value = stale_documents
@@ -1192,9 +1183,7 @@ async def test_recover_stale_pending_documents_returns_count(
     session.rollback.assert_not_awaited()
 
     select_statement = session.execute.await_args_list[0].args[0]
-    select_sql = str(
-        select_statement.compile(dialect=postgresql.dialect())
-    )
+    select_sql = str(select_statement.compile(dialect=postgresql.dialect()))
 
     assert "documents.status" in select_sql
     assert "documents.updated_at" in select_sql
@@ -1207,9 +1196,7 @@ async def test_recover_stale_pending_documents_returns_count(
         strict=True,
     ):
         statement = call.args[0]
-        statement_sql = str(
-            statement.compile(dialect=postgresql.dialect())
-        )
+        statement_sql = str(statement.compile(dialect=postgresql.dialect()))
 
         assert "IS NOT DISTINCT FROM" in statement_sql
         assert "RETURNING documents.id" in statement_sql
@@ -1223,6 +1210,7 @@ async def test_recover_stale_pending_documents_returns_count(
 
         assert document_id in params.values()
         assert processing_token in params.values()
+
 
 async def test_recover_stale_pending_documents_skips_changed_token(
     session: MagicMock,
@@ -1251,9 +1239,7 @@ async def test_recover_stale_pending_documents_skips_changed_token(
 
     update_statement = session.execute.await_args_list[1].args[0]
 
-    update_sql = str(
-        update_statement.compile(dialect=postgresql.dialect())
-    )
+    update_sql = str(update_statement.compile(dialect=postgresql.dialect()))
 
     assert "IS NOT DISTINCT FROM" in update_sql
 

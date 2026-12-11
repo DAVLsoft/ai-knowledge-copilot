@@ -332,9 +332,7 @@ async def test_ingest_rejects_lost_processing_token_without_replacing_chunks(
 
     file_path = tmp_path / "runbook.txt"
     file_path.write_text(
-        "Original section one.\n\n"
-        "Original section two.\n\n"
-        "Original section three.",
+        "Original section one.\n\nOriginal section two.\n\nOriginal section three.",
         encoding="utf-8",
     )
 
@@ -374,8 +372,7 @@ async def test_ingest_rejects_lost_processing_token_without_replacing_chunks(
     ).all()
 
     original_snapshot = [
-        (chunk.chunk_index, chunk.content, chunk.metadata_json)
-        for chunk in original_chunks
+        (chunk.chunk_index, chunk.content, chunk.metadata_json) for chunk in original_chunks
     ]
 
     assert original_snapshot
@@ -413,8 +410,7 @@ async def test_ingest_rejects_lost_processing_token_without_replacing_chunks(
     ).all()
 
     actual_snapshot = [
-        (chunk.chunk_index, chunk.content, chunk.metadata_json)
-        for chunk in chunks_after
+        (chunk.chunk_index, chunk.content, chunk.metadata_json) for chunk in chunks_after
     ]
 
     assert actual_snapshot == original_snapshot

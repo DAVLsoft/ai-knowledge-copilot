@@ -114,9 +114,7 @@ class PgVectorAIService:
                 )
 
                 if result.scalar_one_or_none() is None:
-                    raise DocumentLeaseLostError(
-                        "Document processing lease has been lost"
-                    )
+                    raise DocumentLeaseLostError("Document processing lease has been lost")
 
             await session.execute(
                 delete(DocumentChunk).where(DocumentChunk.document_id == document_id)

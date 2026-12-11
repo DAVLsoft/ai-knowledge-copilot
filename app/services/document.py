@@ -200,7 +200,6 @@ async def process_document(
             name=f"document-heartbeat-{document_id}",
         )
 
-
         try:
             done, _ = await asyncio.wait(
                 (ingestion_task, heartbeat_task),
@@ -211,14 +210,11 @@ async def process_document(
                 await ingestion_task
             else:
                 await heartbeat_task
-                raise RuntimeError(
-                    "Document heartbeat stopped unexpectedly"
-                )
+                raise RuntimeError("Document heartbeat stopped unexpectedly")
 
         except DocumentLeaseLostError:
             logger.info(
-                "Document processing lease lost for %s. "
-                "Cancelling stale worker.",
+                "Document processing lease lost for %s. Cancelling stale worker.",
                 document_id,
             )
 
@@ -240,9 +236,7 @@ async def _heartbeat_document_lease(
     processing_token: uuid.UUID,
 ) -> None:
     while True:
-        await asyncio.sleep(
-            settings.document_lease_heartbeat_interval_seconds
-        )
+        await asyncio.sleep(settings.document_lease_heartbeat_interval_seconds)
 
         try:
             async with SessionLocal() as heartbeat_session:
@@ -275,9 +269,7 @@ async def _heartbeat_document_lease(
             continue
 
         if renewed_document_id is None:
-            raise DocumentLeaseLostError(
-                "Document processing lease has been lost"
-            )
+            raise DocumentLeaseLostError("Document processing lease has been lost")
 
         logger.debug(
             "Processing lease renewed for document %s",
@@ -300,9 +292,7 @@ async def _ingest_document(
     try:
         file_content = await storage.read(file_path)
 
-        with tempfile.TemporaryDirectory(
-            prefix="ai-knowledge-copilot-"
-        ) as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="ai-knowledge-copilot-") as temp_dir:
             suffix = Path(filename).suffix.lower()
             temp_path = Path(temp_dir) / f"document{suffix}"
 
@@ -321,8 +311,7 @@ async def _ingest_document(
 
     except DocumentLeaseLostError:
         logger.info(
-            "Document processing lease lost for %s. "
-            "Skipping stale worker result.",
+            "Document processing lease lost for %s. Skipping stale worker result.",
             document_id,
         )
         raise
@@ -543,8 +532,7 @@ async def recover_stale_pending_documents(
     cutoff = datetime.now(UTC) - timedelta(seconds=timeout_seconds)
 
     failure_reason = (
-        f"Document processing timed out after {timeout_seconds} seconds. "
-        "Please retry the document."
+        f"Document processing timed out after {timeout_seconds} seconds. Please retry the document."
     )[:255]
 
     statement = (
@@ -571,9 +559,7 @@ async def recover_stale_pending_documents(
                     Document.id == document_id,
                     Document.status == DocumentStatus.PENDING,
                     Document.updated_at < cutoff,
-                    Document.processing_token.is_not_distinct_from(
-                        processing_token
-                    ),
+                    Document.processing_token.is_not_distinct_from(processing_token),
                 )
                 .values(
                     status=DocumentStatus.FAILED,
