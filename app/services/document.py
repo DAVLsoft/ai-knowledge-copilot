@@ -12,9 +12,11 @@ from fastapi import UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import (
     ConflictError,
     DocumentNotFoundError,
+    DocumentQuotaExceededError,
     FileTooLargeError,
     UnsupportedFileTypeError,
     WorkspaceNotFoundError,
@@ -49,6 +51,33 @@ async def _read_upload(file: UploadFile) -> tuple[bytes, str]:
     return bytes(content), digest.hexdigest()
 
 
+async def ensure_document_quota(session: AsyncSession, workspace_id: uuid.UUID) -> None:
+    await session.execute(
+        select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
+    )
+    try:
+        await _check_document_quota(session, workspace_id)
+    except DocumentQuotaExceededError:
+        await session.rollback()
+        raise
+
+
+async def _check_document_quota(session: AsyncSession, workspace_id: uuid.UUID) -> None:
+    document_count = (
+        await session.scalar(
+            select(func.count())
+            .select_from(Document)
+            .where(
+                Document.workspace_id == workspace_id,
+                Document.status.in_((DocumentStatus.PENDING, DocumentStatus.PROCESSED)),
+            )
+        )
+        or 0
+    )
+    if document_count >= settings.max_documents_per_workspace:
+        raise DocumentQuotaExceededError("Document limit reached for this workspace")
+
+
 async def create_document(
     session: AsyncSession,
     workspace_id: uuid.UUID,
@@ -73,6 +102,8 @@ async def create_document(
             raise UnsupportedFileTypeError(
                 f"Unsupported file format. Allowed formats: {allowed_formats}"
             )
+
+        await ensure_document_quota(session, workspace.id)
 
         content, sha256_hash = await _read_upload(file)
         filename = file.filename or "unnamed"
@@ -189,11 +220,19 @@ async def retry_document(
     user_id: uuid.UUID,
 ) -> Document:
     try:
+        workspace_id = await session.scalar(
+            select(Workspace.id)
+            .join(Document, Document.workspace_id == Workspace.id)
+            .where(Document.id == document_id, Workspace.owner_id == user_id)
+            .with_for_update(of=Workspace)
+        )
+        if workspace_id is None:
+            raise DocumentNotFoundError("Document not found")
+
         document = await session.scalar(
             select(Document)
-            .join(Workspace, Document.workspace_id == Workspace.id)
-            .where(Document.id == document_id, Workspace.owner_id == user_id)
-            .with_for_update(of=Document)
+            .where(Document.id == document_id, Document.workspace_id == workspace_id)
+            .with_for_update()
         )
 
         if document is None:
@@ -202,6 +241,7 @@ async def retry_document(
         if document.status != DocumentStatus.FAILED:
             raise ConflictError("Only failed documents can be retried")
 
+        await _check_document_quota(session, workspace_id)
         document.status = DocumentStatus.PENDING
         document.failure_reason = None
 

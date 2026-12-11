@@ -23,6 +23,7 @@ from app.services import chat_history as chat_history_service
 from app.services import chat_session as chat_session_service
 from app.services import workspace as workspace_service
 from app.services.ai import ChatMessage, ChatRole, WorkspaceAnswer
+from app.services.chat_rate_limit import enforce_chat_rate_limit
 
 router = APIRouter(
     prefix="/workspaces",
@@ -54,11 +55,13 @@ async def workspace_list(
     responses=documented_errors(
         HTTPStatus.BAD_REQUEST,
         HTTPStatus.NOT_FOUND,
+        HTTPStatus.CONFLICT,
         HTTPStatus.TOO_MANY_REQUESTS,
         HTTPStatus.INTERNAL_SERVER_ERROR,
         HTTPStatus.BAD_GATEWAY,
         HTTPStatus.SERVICE_UNAVAILABLE,
         HTTPStatus.GATEWAY_TIMEOUT,
+        include_retry_after=True,
     ),
 )
 async def query_workspace(
@@ -75,6 +78,9 @@ async def query_workspace(
     )
     if chat.workspace_id != workspace.id:
         raise NotFoundError("Chat session not found")
+
+    await enforce_chat_rate_limit(session, user_id=user.id)
+    await chat_history_service.ensure_chat_capacity(session, chat_id=chat.id)
 
     messages = await chat_history_service.list_recent_messages(
         session=session,

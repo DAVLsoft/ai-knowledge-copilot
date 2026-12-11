@@ -51,8 +51,12 @@ def create_app() -> FastAPI:
                 "Content-Type",
                 "X-Request-ID",
             ],
-            expose_headers=["X-Request-ID"],
+            expose_headers=[
+                "Retry-After",
+                "X-Request-ID",
+            ],
         )
+
     app.add_middleware(RequestIDMiddleware)
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)

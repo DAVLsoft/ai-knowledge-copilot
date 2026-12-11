@@ -1,0 +1,5 @@
+Acme Engineering Incident Response Runbook
+
+Severity P1 production outages require acknowledgment within 15 minutes in #incident-war-room.
+On-call engineers must execute kubectl rollout undo before restarting stateful pods.
+Every resolved P1 outage requires a blameless postmortem published within 48 hours of recovery.

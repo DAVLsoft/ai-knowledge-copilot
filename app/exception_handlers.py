@@ -12,6 +12,7 @@ from app.core.errors import (
     AppError,
     BadGatewayError,
     BadRequestError,
+    ChatRateLimitExceededError,
     ConflictError,
     FileTooLargeError,
     ForbiddenError,
@@ -51,6 +52,12 @@ def error_response(
 async def handle_app_error(request: Request, exc: Exception) -> JSONResponse:
     if isinstance(exc, UnauthorizedError):
         return error_response(exc.status_code, ErrorResponse(detail=exc.detail), exc.headers)
+    if isinstance(exc, ChatRateLimitExceededError):
+        return error_response(
+            HTTPStatus.TOO_MANY_REQUESTS,
+            ErrorResponse(detail=str(exc)),
+            headers={"Retry-After": str(exc.retry_after)},
+        )
     for error_type in type(exc).__mro__:
         status = DOMAIN_STATUSES.get(error_type)
         if status is not None:
@@ -111,6 +118,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 def documented_errors(
     *statuses: HTTPStatus,
     include_bearer_challenge: bool = True,
+    include_retry_after: bool = False,
 ) -> dict[int | str, dict[str, object]]:
     responses: dict[int | str, dict[str, object]] = {}
 
@@ -125,6 +133,13 @@ def documented_errors(
                 "WWW-Authenticate": {
                     "schema": {"type": "string"},
                     "example": "Bearer",
+                }
+            }
+        if status == HTTPStatus.TOO_MANY_REQUESTS and include_retry_after:
+            response["headers"] = {
+                "Retry-After": {
+                    "description": "Seconds until another chat query can be submitted.",
+                    "schema": {"type": "integer", "minimum": 1},
                 }
             }
 
