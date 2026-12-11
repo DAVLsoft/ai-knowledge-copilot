@@ -1,5 +1,6 @@
 """PostgreSQL + pgvector + grounded LLM implementation of `AIService`."""
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
@@ -26,6 +27,8 @@ from app.services.ai.schemas import (
     WorkspaceAnswer,
 )
 from app.services.document_errors import DocumentLeaseLostError
+
+logger = logging.getLogger(__name__)
 
 
 class PgVectorAIService:
@@ -102,19 +105,26 @@ class PgVectorAIService:
         vectors = await self._embedder.embed_documents([chunk.text for chunk in searchable_chunks])
 
         async with self._session_factory() as session, session.begin():
+            document_query = select(Document.id).where(Document.id == document_id)
             if processing_token is not None:
-                result = await session.execute(
-                    select(Document.id)
-                    .where(
-                        Document.id == document_id,
-                        Document.status == DocumentStatus.PENDING,
-                        Document.processing_token == processing_token,
-                    )
-                    .with_for_update()
+                document_query = document_query.where(
+                    Document.status == DocumentStatus.PENDING,
+                    Document.processing_token == processing_token,
                 )
 
-                if result.scalar_one_or_none() is None:
+            result = await session.execute(document_query.with_for_update())
+            if result.scalar_one_or_none() is None:
+                if processing_token is not None:
                     raise DocumentLeaseLostError("Document processing lease has been lost")
+                logger.info(
+                    "Skipping chunk persistence because document %s no longer exists",
+                    document_id,
+                )
+                return IngestionResult(
+                    document_id=document_id,
+                    workspace_id=workspace_id,
+                    chunk_count=0,
+                )
 
             await session.execute(
                 delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
