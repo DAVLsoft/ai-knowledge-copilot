@@ -143,7 +143,7 @@ async def list_chat_messages(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> Sequence[WorkspaceChatMessage]:
     return await chat_history_service.list_messages(
-        session, workspace_id=chat.workspace_id, chat_id=chat.id, offset=offset, limit=limit
+        session, chat_id=chat.id, offset=offset, limit=limit
     )
 
 
@@ -156,6 +156,4 @@ async def clear_chat_messages(chat_id: UUID, session: SessionDep, user: CurrentU
     chat = await chat_session_service.get_owned_chat_session(
         session, chat_id=chat_id, user_id=user.id, for_update=True
     )
-    await chat_history_service.clear_messages(
-        session, workspace_id=chat.workspace_id, chat_id=chat.id
-    )
+    await chat_history_service.clear_messages(session, chat_id=chat.id)

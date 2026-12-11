@@ -20,17 +20,16 @@ TURN_MESSAGE_COUNT = 2
 async def list_messages(
     session: AsyncSession,
     *,
-    workspace_id: UUID,
-    chat_id: UUID | None = None,
+    chat_id: UUID,
     offset: int = 0,
     limit: int = 50,
 ) -> Sequence[WorkspaceChatMessage]:
-    query = select(WorkspaceChatMessage).where(WorkspaceChatMessage.workspace_id == workspace_id)
-    if chat_id is not None:
-        query = query.where(WorkspaceChatMessage.chat_id == chat_id)
-
     result = await session.scalars(
-        query.order_by(WorkspaceChatMessage.id).offset(offset).limit(limit)
+        select(WorkspaceChatMessage)
+        .where(WorkspaceChatMessage.chat_id == chat_id)
+        .order_by(WorkspaceChatMessage.id)
+        .offset(offset)
+        .limit(limit)
     )
     return result.all()
 
@@ -113,16 +112,11 @@ async def save_turn(
         raise
 
 
-async def clear_messages(
-    session: AsyncSession, *, workspace_id: UUID, chat_id: UUID | None = None
-) -> None:
+async def clear_messages(session: AsyncSession, *, chat_id: UUID) -> None:
     try:
-        statement = delete(WorkspaceChatMessage).where(
-            WorkspaceChatMessage.workspace_id == workspace_id
+        await session.execute(
+            delete(WorkspaceChatMessage).where(WorkspaceChatMessage.chat_id == chat_id)
         )
-        if chat_id is not None:
-            statement = statement.where(WorkspaceChatMessage.chat_id == chat_id)
-        await session.execute(statement)
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()

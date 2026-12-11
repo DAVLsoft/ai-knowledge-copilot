@@ -47,7 +47,9 @@ async def test_chat_persists_turns_and_sources_across_requests(
     assert first.json()["citations"]
     assert "Considered 2 previous message(s)." in second.json()["answer"]
 
-    history = await client.get(f"{chat_path}/history", headers=headers)
+    history = await client.get(
+        f"{chat_path}/history", headers=headers, params={"chat_id": str(chat.id)}
+    )
     assert history.status_code == 200
     messages = history.json()
     assert [(message["role"], message["content"]) for message in messages] == [
@@ -62,7 +64,11 @@ async def test_chat_persists_turns_and_sources_across_requests(
         [],
         second.json()["citations"],
     ]
-    page = await client.get(f"{chat_path}/history?offset=1&limit=2", headers=headers)
+    page = await client.get(
+        f"{chat_path}/history",
+        headers=headers,
+        params={"chat_id": str(chat.id), "offset": 1, "limit": 2},
+    )
     assert page.status_code == 200
     assert page.json() == messages[1:3]
 
@@ -79,9 +85,13 @@ async def test_clear_history_preserves_workspace_and_other_histories(
     workspace = Workspace(name="Engineering", owner_id=owner.id)
     other_workspace = Workspace(name="Private", owner_id=other.id)
 
-    db_session.add_all([workspace, other_workspace])
+    sibling_workspace = Workspace(name="Support", owner_id=owner.id)
+    db_session.add_all([workspace, other_workspace, sibling_workspace])
     await db_session.commit()
     chat = await create_chat_session(db_session, workspace_id=workspace.id, user_id=owner.id)
+    sibling_chat = await create_chat_session(
+        db_session, workspace_id=workspace.id, user_id=owner.id
+    )
     other_chat = await create_chat_session(
         db_session, workspace_id=other_workspace.id, user_id=other.id
     )
@@ -90,6 +100,10 @@ async def test_clear_history_preserves_workspace_and_other_histories(
     other_headers = {"Authorization": f"Bearer {other_tokens.access_token}"}
     chat_path = f"/api/v1/workspaces/{workspace.id}/chat"
     other_path = f"/api/v1/workspaces/{other_workspace.id}/chat"
+    history_path = f"{chat_path}/history"
+    chat_params = {"chat_id": str(chat.id)}
+    sibling_params = {"chat_id": str(sibling_chat.id)}
+    other_params = {"chat_id": str(other_chat.id)}
 
     assert (
         await client.post(
@@ -103,24 +117,46 @@ async def test_clear_history_preserves_workspace_and_other_histories(
             json={"chat_id": str(other_chat.id), "question": "Private?"},
         )
     ).status_code == 200
+    assert (
+        await client.post(
+            chat_path, headers=headers, json={**sibling_params, "question": "Sibling chat"}
+        )
+    ).status_code == 200
 
     for method in ("GET", "DELETE"):
+        assert (await client.request(method, history_path, headers=headers)).status_code == 422
+        wrong_workspace = await client.request(
+            method,
+            f"/api/v1/workspaces/{sibling_workspace.id}/chat/history",
+            headers=headers,
+            params=chat_params,
+        )
+        assert wrong_workspace.status_code == 404
         for workspace_id in (workspace.id, uuid4()):
             denied = await client.request(
-                method, f"/api/v1/workspaces/{workspace_id}/chat/history", headers=other_headers
+                method,
+                f"/api/v1/workspaces/{workspace_id}/chat/history",
+                headers=other_headers,
+                params=chat_params,
             )
             assert denied.status_code == 404
             assert denied.json() == {"detail": "Workspace not found"}
 
-    owner_history = await client.get(f"{chat_path}/history", headers=headers)
+    owner_history = await client.get(history_path, headers=headers, params=chat_params)
     assert len(owner_history.json()) == 2
-    cleared = await client.delete(f"{chat_path}/history", headers=headers)
+    assert owner_history.json()[0]["content"] == "Guide?"
+    cleared = await client.delete(history_path, headers=headers, params=chat_params)
     assert cleared.status_code == 204
     assert cleared.content == b""
-    empty = await client.get(f"{chat_path}/history", headers=headers)
+    empty = await client.get(history_path, headers=headers, params=chat_params)
     assert empty.status_code == 200
     assert empty.json() == []
-    other_history = await client.get(f"{other_path}/history", headers=other_headers)
+    sibling_history = await client.get(history_path, headers=headers, params=sibling_params)
+    assert len(sibling_history.json()) == 2
+    assert sibling_history.json()[0]["content"] == "Sibling chat"
+    other_history = await client.get(
+        f"{other_path}/history", headers=other_headers, params=other_params
+    )
     assert other_history.status_code == 200
     assert len(other_history.json()) == 2
 
@@ -200,7 +236,8 @@ async def test_chat_history_rolls_back_when_commit_fails(
         chat_path, headers=headers, json={"chat_id": str(chat.id), "question": "First question"}
     )
     assert created.status_code == 200
-    before = await client.get(history_path, headers=headers)
+    history_params = {"chat_id": str(chat.id)}
+    before = await client.get(history_path, headers=headers, params=history_params)
     assert before.status_code == 200
     assert len(before.json()) == 2
 
@@ -220,11 +257,13 @@ async def test_chat_history_rolls_back_when_commit_fails(
                     json={"chat_id": str(chat.id), "question": "Second question"},
                 )
             else:
-                failed = await error_client.delete(history_path, headers=headers)
+                failed = await error_client.delete(
+                    history_path, headers=headers, params=history_params
+                )
 
     assert failed.status_code == 500
     assert failed.json() == {"detail": "Internal server error"}
-    after = await client.get(history_path, headers=headers)
+    after = await client.get(history_path, headers=headers, params=history_params)
     assert after.status_code == 200
     assert after.json() == before.json()
 
@@ -292,6 +331,7 @@ async def test_chat_accepts_question_at_maximum_length(
     history = await client.get(
         f"/api/v1/workspaces/{workspace.id}/chat/history",
         headers={"Authorization": f"Bearer {tokens.access_token}"},
+        params={"chat_id": str(chat.id)},
     )
 
     assert history.status_code == 200
