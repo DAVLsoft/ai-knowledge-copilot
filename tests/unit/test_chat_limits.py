@@ -37,7 +37,7 @@ def test_derive_chat_title_collapses_whitespace_and_truncates() -> None:
 async def test_ensure_document_quota_rejects_full_workspace_and_rolls_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "workspace_max_documents", 2)
+    monkeypatch.setattr(settings, "max_documents_per_workspace", 2)
 
     full = _session(scalar=2)
     with pytest.raises(DocumentQuotaExceededError, match="Document limit reached"):
@@ -56,7 +56,7 @@ async def test_ensure_document_quota_rejects_full_workspace_and_rolls_back(
 async def test_create_chat_session_rejects_full_workspace_and_rolls_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "chat_max_per_workspace", 1)
+    monkeypatch.setattr(settings, "max_chats_per_workspace", 1)
     session = _session(scalar=1)
 
     with pytest.raises(ChatQuotaExceededError, match="Chat limit reached"):
@@ -71,7 +71,7 @@ async def test_create_chat_session_rejects_full_workspace_and_rolls_back(
 async def test_ensure_chat_capacity_reserves_room_for_a_full_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "chat_max_messages", 4)
+    monkeypatch.setattr(settings, "max_messages_per_chat", 4)
 
     assert (
         await chat_history_service.ensure_chat_capacity(_session(scalar=2), chat_id=uuid.uuid4())
@@ -94,23 +94,37 @@ def test_limit_settings_defaults_and_validation() -> None:
     cfg = build_settings()
     assert cfg.chunk_size == 256
     assert cfg.chunk_overlap == 32
-    assert cfg.workspace_max_documents == 10
-    assert cfg.chat_max_per_workspace == 10
-    assert cfg.chat_max_messages == 200
-    assert cfg.chat_rate_limit == 15
-    assert cfg.chat_rate_limit_window_seconds == 50
+    assert cfg.max_documents_per_workspace == 10
+    assert cfg.max_chats_per_workspace == 10
+    assert cfg.max_messages_per_chat == 200
+    assert cfg.chat_rate_limit_per_minute == 15
 
     for field, value in [
         ("chunk_size", 0),
         ("chunk_overlap", -1),
-        ("workspace_max_documents", 0),
-        ("chat_max_per_workspace", 0),
-        ("chat_max_messages", 1),
-        ("chat_rate_limit", 0),
-        ("chat_rate_limit_window_seconds", 0),
+        ("max_documents_per_workspace", 0),
+        ("max_chats_per_workspace", 0),
+        ("max_messages_per_chat", 1),
+        ("chat_rate_limit_per_minute", 0),
     ]:
         with pytest.raises(ValidationError):
             build_settings(**{field: value})
 
     with pytest.raises(ValidationError, match="CHUNK_OVERLAP"):
         build_settings(chunk_size=32, chunk_overlap=32)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "max_documents_per_workspace",
+        "max_chats_per_workspace",
+        "max_messages_per_chat",
+        "chat_rate_limit_per_minute",
+    ],
+)
+def test_quota_settings_are_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    monkeypatch.setenv(field.upper(), "12")
+    assert getattr(build_settings(), field) == 12

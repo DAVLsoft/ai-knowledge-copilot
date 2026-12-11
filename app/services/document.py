@@ -55,14 +55,26 @@ async def ensure_document_quota(session: AsyncSession, workspace_id: uuid.UUID) 
     await session.execute(
         select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
     )
+    try:
+        await _check_document_quota(session, workspace_id)
+    except DocumentQuotaExceededError:
+        await session.rollback()
+        raise
+
+
+async def _check_document_quota(session: AsyncSession, workspace_id: uuid.UUID) -> None:
     document_count = (
         await session.scalar(
-            select(func.count()).select_from(Document).where(Document.workspace_id == workspace_id)
+            select(func.count())
+            .select_from(Document)
+            .where(
+                Document.workspace_id == workspace_id,
+                Document.status.in_((DocumentStatus.PENDING, DocumentStatus.PROCESSED)),
+            )
         )
         or 0
     )
-    if document_count >= settings.workspace_max_documents:
-        await session.rollback()
+    if document_count >= settings.max_documents_per_workspace:
         raise DocumentQuotaExceededError("Document limit reached for this workspace")
 
 
@@ -208,11 +220,19 @@ async def retry_document(
     user_id: uuid.UUID,
 ) -> Document:
     try:
+        workspace_id = await session.scalar(
+            select(Workspace.id)
+            .join(Document, Document.workspace_id == Workspace.id)
+            .where(Document.id == document_id, Workspace.owner_id == user_id)
+            .with_for_update(of=Workspace)
+        )
+        if workspace_id is None:
+            raise DocumentNotFoundError("Document not found")
+
         document = await session.scalar(
             select(Document)
-            .join(Workspace, Document.workspace_id == Workspace.id)
-            .where(Document.id == document_id, Workspace.owner_id == user_id)
-            .with_for_update(of=Document)
+            .where(Document.id == document_id, Document.workspace_id == workspace_id)
+            .with_for_update()
         )
 
         if document is None:
@@ -221,6 +241,7 @@ async def retry_document(
         if document.status != DocumentStatus.FAILED:
             raise ConflictError("Only failed documents can be retried")
 
+        await _check_document_quota(session, workspace_id)
         document.status = DocumentStatus.PENDING
         document.failure_reason = None
 
