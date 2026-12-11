@@ -134,6 +134,9 @@ async def test_ingest_stores_batched_chunks_scoped_to_workspace_and_searches_vec
         file_path=other_path,
         filename="secret.txt",
     )
+    doc_a.status = DocumentStatus.PROCESSED
+    doc_b.status = DocumentStatus.PROCESSED
+    await db_session.commit()
 
     assert result_a.chunk_count >= 3
     # With batch_size=2 and >=3 chunks on doc_a, multiple batches were sent to the provider.

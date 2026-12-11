@@ -64,13 +64,14 @@ async def _seed_document(
     workspace_id: uuid.UUID,
     filename: str,
     chunks: Sequence[tuple[str, float]],
+    status: DocumentStatus = DocumentStatus.PROCESSED,
 ) -> Document:
     """Insert a document whose chunks have exact, controlled similarity to any query."""
     doc = Document(
         workspace_id=workspace_id,
         filename=filename,
         file_path=f"seeded/{filename}",
-        status=DocumentStatus.PROCESSED,
+        status=status,
     )
     session.add(doc)
     await session.flush()
@@ -145,6 +146,14 @@ async def test_workspace_filter_applies_before_ranking_so_closer_foreign_chunks_
             ("target incident review", 0.4),
         ],
     )
+    for status in (DocumentStatus.PENDING, DocumentStatus.FAILED):
+        await _seed_document(
+            db_session,
+            workspace_id=ws_target.id,
+            filename=f"{status.value}.txt",
+            chunks=[(f"{status.value} onboarding checklist", 0.99)],
+            status=status,
+        )
 
     await db_session.execute(text("SET LOCAL enable_seqscan = off"))
     await db_session.execute(text("SET LOCAL hnsw.ef_search = 10"))
@@ -390,6 +399,8 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
             file_path=path,
             filename=filename,
         )
+        doc.status = DocumentStatus.PROCESSED
+        await db_session.commit()
         return doc.id
 
     alice_doc = await ingest(

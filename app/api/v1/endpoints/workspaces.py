@@ -9,6 +9,7 @@ from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep, requ
 from app.core.errors import NotFoundError
 from app.exception_handlers import documented_errors
 from app.models.chat_message import WorkspaceChatMessage
+from app.models.chat_session import ChatSession
 from app.models.workspace import Workspace
 from app.schemas.pagination import WorkspaceListResponse
 from app.schemas.workspace import (
@@ -22,14 +23,30 @@ from app.schemas.workspace import (
 from app.services import chat_history as chat_history_service
 from app.services import chat_session as chat_session_service
 from app.services import workspace as workspace_service
-from app.services.ai import ChatMessage, ChatRole, WorkspaceAnswer
-from app.services.chat_rate_limit import enforce_chat_rate_limit
+from app.services.ai import WorkspaceAnswer
 
 router = APIRouter(
     prefix="/workspaces",
     tags=["workspaces"],
     responses=documented_errors(HTTPStatus.UNAUTHORIZED, HTTPStatus.UNPROCESSABLE_ENTITY),
 )
+
+
+async def _require_workspace_chat(
+    session: SessionDep,
+    workspace_id: UUID,
+    chat_id: UUID,
+    user: CurrentUser,
+    *,
+    for_update: bool = False,
+) -> ChatSession:
+    workspace = await require_owned_workspace(workspace_id, session, user)
+    chat = await chat_session_service.get_owned_chat_session(
+        session, chat_id=chat_id, user_id=user.id, for_update=for_update
+    )
+    if chat.workspace_id != workspace.id:
+        raise NotFoundError("Chat session not found")
+    return chat
 
 
 @router.get("")
@@ -72,38 +89,11 @@ async def query_workspace(
     ai: AIServiceDep,
 ) -> WorkspaceAnswer:
     """Ask a question in a chat belonging to this workspace."""
-    workspace = await require_owned_workspace(workspace_id, session, user)
-    chat = await chat_session_service.get_owned_chat_session(
-        session, chat_id=data.chat_id, user_id=user.id
-    )
-    if chat.workspace_id != workspace.id:
-        raise NotFoundError("Chat session not found")
+    chat = await _require_workspace_chat(session, workspace_id, data.chat_id, user)
 
-    await enforce_chat_rate_limit(session, user_id=user.id)
-    await chat_history_service.ensure_chat_capacity(session, chat_id=chat.id)
-
-    messages = await chat_history_service.list_recent_messages(
-        session=session,
-        chat_id=chat.id,
+    return await chat_history_service.submit_message(
+        session, chat=chat, user_id=user.id, question=data.question, ai=ai
     )
-    history = [
-        ChatMessage(role=ChatRole(message.role.value), content=message.content)
-        for message in messages
-    ]
-    answer = await ai.ask_workspace(
-        workspace_id=workspace.id,
-        query=data.question,
-        chat_history=history,
-    )
-    await chat_history_service.save_turn(
-        session=session,
-        chat_id=chat.id,
-        user_id=user.id,
-        question=data.question,
-        answer=answer,
-    )
-
-    return answer
 
 
 @router.get(
@@ -115,19 +105,14 @@ async def messages_list(
     session: SessionDep,
     workspace_id: UUID,
     user: CurrentUser,
+    chat_id: Annotated[UUID, Query()],
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> Sequence[WorkspaceChatMessage]:
-    """List the workspace's chat messages in chronological order."""
-    workspace = await workspace_service.get_owned_workspace(
-        session=session,
-        workspace_id=workspace_id,
-        owner_id=user.id,
-    )
-    if workspace is None:
-        raise NotFoundError("Workspace not found")
+    """List messages in a chat belonging to this workspace."""
+    chat = await _require_workspace_chat(session, workspace_id, chat_id, user)
     return await chat_history_service.list_messages(
-        session=session, workspace_id=workspace.id, offset=offset, limit=limit
+        session, chat_id=chat.id, offset=offset, limit=limit
     )
 
 
@@ -136,16 +121,12 @@ async def messages_list(
     status_code=status.HTTP_204_NO_CONTENT,
     responses=documented_errors(HTTPStatus.NOT_FOUND),
 )
-async def clear_history(session: SessionDep, workspace_id: UUID, user: CurrentUser) -> None:
-    """Clear chat messages in an owned workspace."""
-    workspace = await workspace_service.get_owned_workspace(
-        session=session,
-        workspace_id=workspace_id,
-        owner_id=user.id,
-    )
-    if workspace is None:
-        raise NotFoundError("Workspace not found")
-    await chat_history_service.clear_messages(session=session, workspace_id=workspace.id)
+async def clear_history(
+    session: SessionDep, workspace_id: UUID, user: CurrentUser, chat_id: Annotated[UUID, Query()]
+) -> None:
+    """Clear messages in a chat belonging to this workspace."""
+    chat = await _require_workspace_chat(session, workspace_id, chat_id, user, for_update=True)
+    await chat_history_service.clear_messages(session, chat_id=chat.id)
 
 
 @router.post(

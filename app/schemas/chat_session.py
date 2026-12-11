@@ -15,6 +15,13 @@ class ChatSessionUpdate(BaseModel):
     title: ChatTitle
 
 
+class ChatMessageCreate(BaseModel):
+    question: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=4000),
+    ]
+
+
 class ChatSessionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

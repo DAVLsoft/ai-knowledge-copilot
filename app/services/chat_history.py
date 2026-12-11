@@ -9,18 +9,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.errors import ChatQuotaExceededError
 from app.models.chat_message import ChatMessageRole, WorkspaceChatMessage
-from app.services.ai import WorkspaceAnswer
+from app.models.chat_session import ChatSession
+from app.services.ai import AIService, ChatMessage, ChatRole, WorkspaceAnswer
+from app.services.chat_rate_limit import enforce_chat_rate_limit
 from app.services.chat_session import DEFAULT_CHAT_TITLE, derive_chat_title, get_owned_chat_session
 
 TURN_MESSAGE_COUNT = 2
 
 
 async def list_messages(
-    session: AsyncSession, *, workspace_id: UUID, offset: int = 0, limit: int = 50
+    session: AsyncSession,
+    *,
+    chat_id: UUID,
+    offset: int = 0,
+    limit: int = 50,
 ) -> Sequence[WorkspaceChatMessage]:
     result = await session.scalars(
         select(WorkspaceChatMessage)
-        .where(WorkspaceChatMessage.workspace_id == workspace_id)
+        .where(WorkspaceChatMessage.chat_id == chat_id)
         .order_by(WorkspaceChatMessage.id)
         .offset(offset)
         .limit(limit)
@@ -52,6 +58,23 @@ async def ensure_chat_capacity(session: AsyncSession, *, chat_id: UUID) -> int:
     if message_count + TURN_MESSAGE_COUNT > settings.max_messages_per_chat:
         raise ChatQuotaExceededError("Message limit reached for this chat")
     return message_count
+
+
+async def submit_message(
+    session: AsyncSession, *, chat: ChatSession, user_id: UUID, question: str, ai: AIService
+) -> WorkspaceAnswer:
+    await enforce_chat_rate_limit(session, user_id=user_id)
+    await ensure_chat_capacity(session, chat_id=chat.id)
+    messages = await list_recent_messages(session, chat_id=chat.id)
+    history = [
+        ChatMessage(role=ChatRole(message.role.value), content=message.content)
+        for message in messages
+    ]
+    answer = await ai.ask_workspace(
+        workspace_id=chat.workspace_id, query=question, chat_history=history
+    )
+    await save_turn(session, chat_id=chat.id, user_id=user_id, question=question, answer=answer)
+    return answer
 
 
 async def save_turn(
@@ -89,10 +112,10 @@ async def save_turn(
         raise
 
 
-async def clear_messages(session: AsyncSession, *, workspace_id: UUID) -> None:
+async def clear_messages(session: AsyncSession, *, chat_id: UUID) -> None:
     try:
         await session.execute(
-            delete(WorkspaceChatMessage).where(WorkspaceChatMessage.workspace_id == workspace_id)
+            delete(WorkspaceChatMessage).where(WorkspaceChatMessage.chat_id == chat_id)
         )
         await session.commit()
     except SQLAlchemyError:
