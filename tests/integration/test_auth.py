@@ -331,6 +331,36 @@ async def test_refresh_rotates_tokens(
     assert new_session.revoked_at is None
 
 
+async def test_refresh_rejects_inactive_user_without_rotating_token(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(db_session)
+    tokens = await create_auth_session(db_session, user)
+
+    user.is_active = False
+    await db_session.commit()
+
+    response = await client.post(
+        "/api/v1/refresh",
+        headers={"Cookie": f"refresh_token={tokens.refresh_token}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid refresh token"
+
+    refresh_session = await db_session.scalar(
+        select(RefreshSession).where(
+            RefreshSession.token_hash == hash_refresh_token(tokens.refresh_token)
+        )
+    )
+
+    assert refresh_session is not None
+    assert refresh_session.consumed_at is None
+    assert refresh_session.replaced_by_token_id is None
+    assert refresh_session.revoked_at is None
+
+
 async def test_reusing_old_refresh_token_revokes_session(
     client: AsyncClient,
     db_session: AsyncSession,
@@ -669,13 +699,50 @@ async def test_logout_rejects_missing_cookie(
     assert response.json()["detail"] == "Refresh token is missing"
 
 
-async def test_logout_rejects_invalid_cookie(
+@pytest.mark.parametrize(
+    "case",
+    ["expired", "revoked"],
+    ids=["expired-token", "revoked-token"],
+)
+async def test_logout_clears_cookie_for_unusable_refresh_token(
     client: AsyncClient,
+    db_session: AsyncSession,
+    case: str,
 ) -> None:
+    refresh_token = create_refresh_token()
+
+    if case != "unknown":
+        user = await create_user(db_session)
+        tokens = await create_auth_session(db_session, user)
+        refresh_token = tokens.refresh_token
+
+        refresh_session = await db_session.scalar(
+            select(RefreshSession).where(
+                RefreshSession.token_hash == hash_refresh_token(refresh_token)
+            )
+        )
+        assert refresh_session is not None
+
+        if case == "expired":
+            refresh_session.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        else:
+            refresh_session.revoked_at = datetime.now(UTC)
+
+        await db_session.commit()
+
     response = await client.post(
         "/api/v1/logout",
-        headers={"Cookie": "refresh_token=invalid-token"},
+        headers={"Cookie": f"refresh_token={refresh_token}"},
     )
 
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Invalid refresh token"
+    assert response.status_code == 204
+
+    deletion_cookie = next(
+        header
+        for header in response.headers.get_list("set-cookie")
+        if header.startswith("refresh_token=")
+    )
+
+    assert "max-age=0" in deletion_cookie.lower()
+    assert f"path={settings.auth_refresh_cookie_path}" in deletion_cookie.lower()
+    assert "httponly" in deletion_cookie.lower()

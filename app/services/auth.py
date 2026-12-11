@@ -185,6 +185,13 @@ async def refresh_auth_session(
             "Refresh session has been revoked",
             include_bearer_challenge=False,
         )
+    user = await session.get(User, refresh_session.user_id)
+
+    if user is None or not user.is_active:
+        raise UnauthorizedError(
+            "Invalid refresh token",
+            include_bearer_challenge=False,
+        )
 
     if refresh_session.consumed_at is not None:
         await session.execute(
@@ -303,18 +310,6 @@ async def revoke_auth_session_by_refresh_token(
         if refresh_session is None:
             raise UnauthorizedError(
                 "Invalid refresh token",
-                include_bearer_challenge=False,
-            )
-
-        if refresh_session.revoked_at is not None:
-            raise UnauthorizedError(
-                "Refresh session has been revoked",
-                include_bearer_challenge=False,
-            )
-
-        if refresh_session.expires_at <= now:
-            raise UnauthorizedError(
-                "Refresh token has expired",
                 include_bearer_challenge=False,
             )
 

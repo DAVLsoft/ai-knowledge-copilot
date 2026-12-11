@@ -12,10 +12,13 @@ def _client(monkeypatch: pytest.MonkeyPatch, origins: list[str]) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test")
 
 
-def _preflight(origin: str) -> dict[str, str]:
+def _preflight(
+    origin: str,
+    method: str = "POST",
+) -> dict[str, str]:
     return {
         "Origin": origin,
-        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Method": method,
         "Access-Control-Request-Headers": "Authorization",
     }
 
@@ -67,3 +70,17 @@ async def test_no_cors_middleware_when_origins_empty(
 
     assert response.status_code == 200
     assert "access-control-allow-origin" not in response.headers
+
+
+async def test_preflight_allows_patch_method(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client(monkeypatch, [ALLOWED]) as client:
+        response = await client.options(
+            "/api/v1/workspaces/test",
+            headers=_preflight(ALLOWED, method="PATCH"),
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == ALLOWED
+    assert "PATCH" in response.headers["access-control-allow-methods"]
