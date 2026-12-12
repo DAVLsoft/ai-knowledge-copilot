@@ -6,22 +6,28 @@ from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
 from typing import Any, NoReturn, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from fastapi import UploadFile
 from httpx import AsyncClient
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.api.deps import get_ai_service, get_storage
-from app.core.errors import ConflictError
+from app.core.config import settings
+from app.core.errors import ConflictError, DocumentQuotaExceededError
 from app.main import app
 from app.models.document import Document, DocumentStatus
 from app.models.user import User
 from app.services.ai import AIService
-from app.services.document import MAX_FILE_SIZE, retry_document
+from app.services.ai.extractors import EXTRACTOR_REGISTRY
+from app.services.auth import create_auth_session
+from app.services.chat_session import create_chat_session
+from app.services.document import MAX_FILE_SIZE, create_document, retry_document
 from app.services.storage import LocalStorage
 from tests.integration.factories import PASSWORD, create_user, create_workspace
+from tests.unit.document_builders import build_pdf_bytes
 
 
 @pytest.fixture
@@ -87,6 +93,86 @@ async def test_upload_stops_reading_oversized_request(client: AsyncClient) -> No
     assert response.status_code == 413
     assert response.json() == {"detail": HTTPStatus.REQUEST_ENTITY_TOO_LARGE.phrase}
     assert not reached_end
+
+
+@pytest.mark.usefixtures("worker_session")
+async def test_upload_parses_pdf_once(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    tokens = await create_auth_session(db_session, user)
+    pdf = EXTRACTOR_REGISTRY[".pdf"]
+    parse = Mock(wraps=pdf.extract)
+    monkeypatch.setattr(pdf, "extract", parse)
+
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace.id}/documents",
+        headers={"Authorization": f"Bearer {tokens.access_token}"},
+        files={"file": ("report.pdf", build_pdf_bytes(["Release notes"]), "application/pdf")},
+    )
+
+    assert response.status_code == 201
+    document = await db_session.get(Document, uuid.UUID(response.json()["id"]))
+    assert document is not None
+    assert document.status == DocumentStatus.PROCESSED
+    parse.assert_called_once()
+
+
+async def test_upload_does_not_lock_workspace_during_storage_write(
+    engine: AsyncEngine, storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "max_documents_per_workspace", 1)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    suffix = uuid.uuid4().hex[:12]
+    async with factory() as session:
+        user = await create_user(
+            session, email=f"upload-{suffix}@example.com", username=f"upload_{suffix}"
+        )
+        user_id = user.id
+        workspace = await create_workspace(session, owner_id=user_id)
+        workspace_id = workspace.id
+
+    writing = asyncio.Event()
+    resume = asyncio.Event()
+    save = storage.save
+
+    async def pause_first_write(key: str, data: bytes) -> None:
+        if data == b"First document":
+            writing.set()
+            await resume.wait()
+        await save(key, data)
+
+    monkeypatch.setattr(storage, "save", pause_first_write)
+
+    async def upload(content: bytes) -> Document:
+        async with factory() as session:
+            return await create_document(
+                session,
+                workspace_id,
+                user_id,
+                storage,
+                UploadFile(BytesIO(content), filename="document.txt"),
+            )
+
+    async def create_chat() -> None:
+        async with factory() as session:
+            await create_chat_session(session, workspace_id=workspace_id, user_id=user_id)
+
+    first = asyncio.create_task(upload(b"First document"))
+    try:
+        await asyncio.wait_for(writing.wait(), timeout=5)
+        await asyncio.wait_for(create_chat(), timeout=5)
+        second = await asyncio.wait_for(upload(b"Second document"), timeout=5)
+        resume.set()
+        with pytest.raises(DocumentQuotaExceededError):
+            await asyncio.wait_for(first, timeout=5)
+        assert list(storage.get_path("documents").iterdir()) == [storage.get_path(second.file_path)]
+    finally:
+        resume.set()
+        await asyncio.gather(first, return_exceptions=True)
+        async with factory.begin() as session:
+            await session.execute(delete(User).where(User.id == user_id))
 
 
 @pytest.mark.usefixtures("worker_session")
@@ -258,6 +344,7 @@ async def test_upload_document_ingestion_error_and_retry(
     async def verify_retry_ingestion(**kwargs: Any) -> None:
         temp_path = kwargs["file_path"]
 
+        assert temp_path.name == "document.txt"
         assert temp_path.is_file()
         assert temp_path.read_bytes() == b"Test document"
         assert kwargs["document_id"] == document.id
@@ -495,10 +582,38 @@ async def test_upload_document_file_too_large(
     assert not documents_dir.exists() or not any(documents_dir.iterdir())
 
 
+async def test_upload_rejects_empty_file_before_ingestion(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    storage: LocalStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    tokens = await create_auth_session(db_session, user)
+    process_document = AsyncMock()
+    monkeypatch.setattr("app.api.v1.endpoints.documents.process_document", process_document)
+
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace.id}/documents",
+        headers={"Authorization": f"Bearer {tokens.access_token}"},
+        files={"file": ("empty.txt", b"", "text/plain")},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Document is empty"}
+    assert (
+        await db_session.scalar(select(Document).where(Document.workspace_id == workspace.id))
+        is None
+    )
+    assert not storage.get_path("documents").exists()
+    process_document.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("worker_session")
 @pytest.mark.parametrize(
     ("filename", "content", "media_type", "detail"),
     [
-        ("empty.txt", b"", "text/plain", "Document is empty"),
         (
             "broken.pdf",
             b"%PDF-1.7\nbroken",
@@ -512,13 +627,12 @@ async def test_upload_document_file_too_large(
             "Document is corrupted or not a valid DOCX",
         ),
     ],
-    ids=["zero-bytes", "corrupted-pdf", "corrupted-docx"],
+    ids=["corrupted-pdf", "corrupted-docx"],
 )
-async def test_upload_document_rejects_invalid_content(
+async def test_ingestion_records_corrupted_document_as_failed(
     client: AsyncClient,
     db_session: AsyncSession,
     storage: LocalStorage,
-    monkeypatch: pytest.MonkeyPatch,
     filename: str,
     content: bytes,
     media_type: str,
@@ -528,8 +642,6 @@ async def test_upload_document_rejects_invalid_content(
     workspace = await create_workspace(db_session, owner_id=user.id)
     login = await client.post("/api/v1/login", data={"username": user.email, "password": PASSWORD})
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    process_document = AsyncMock()
-    monkeypatch.setattr("app.api.v1.endpoints.documents.process_document", process_document)
 
     response = await client.post(
         f"/api/v1/workspaces/{workspace.id}/documents",
@@ -537,14 +649,13 @@ async def test_upload_document_rejects_invalid_content(
         files={"file": (filename, content, media_type)},
     )
 
-    assert response.status_code == 422
-    assert response.json() == {"detail": detail}
-    assert (
-        await db_session.scalar(select(Document).where(Document.workspace_id == workspace.id))
-        is None
-    )
-    assert not storage.get_path("documents").exists()
-    process_document.assert_not_awaited()
+    assert response.status_code == 201
+    assert response.json()["status"] == DocumentStatus.PENDING.value
+    document = await db_session.get(Document, uuid.UUID(response.json()["id"]))
+    assert document is not None
+    assert document.status == DocumentStatus.FAILED
+    assert document.failure_reason == detail
+    assert await storage.exists(document.file_path)
 
 
 @pytest.mark.usefixtures("worker_session")

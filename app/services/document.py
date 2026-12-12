@@ -25,7 +25,6 @@ from app.db.session import SessionLocal
 from app.models.document import Document, DocumentStatus
 from app.models.workspace import Workspace
 from app.services.ai import SUPPORTED_EXTENSIONS, AIService, DocumentParsingError
-from app.services.ai.extractors import extract_segments_from_bytes
 from app.services.storage import StorageBackend
 
 logger = logging.getLogger(__name__)
@@ -49,17 +48,6 @@ async def _read_upload(file: UploadFile) -> tuple[bytes, str]:
         raise DocumentParsingError("Document is empty")
 
     return bytes(content), digest.hexdigest()
-
-
-async def ensure_document_quota(session: AsyncSession, workspace_id: uuid.UUID) -> None:
-    await session.execute(
-        select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
-    )
-    try:
-        await _check_document_quota(session, workspace_id)
-    except DocumentQuotaExceededError:
-        await session.rollback()
-        raise
 
 
 async def _check_document_quota(session: AsyncSession, workspace_id: uuid.UUID) -> None:
@@ -86,11 +74,7 @@ async def create_document(
     file: UploadFile,
 ) -> Document:
     try:
-        workspace = await get_workspace(
-            session=session,
-            workspace_id=workspace_id,
-            user_id=user_id,
-        )
+        await get_workspace(session, workspace_id, user_id)
 
         file_extension = Path(file.filename or "").suffix.lower()
 
@@ -103,15 +87,12 @@ async def create_document(
                 f"Unsupported file format. Allowed formats: {allowed_formats}"
             )
 
-        await ensure_document_quota(session, workspace.id)
-
         content, sha256_hash = await _read_upload(file)
         filename = file.filename or "unnamed"
-        await asyncio.to_thread(extract_segments_from_bytes, content, filename)
 
         storage_key = f"documents/{uuid.uuid4()}{file_extension}"
         document = Document(
-            workspace_id=workspace.id,
+            workspace_id=workspace_id,
             filename=filename,
             file_path=storage_key,
             file_size_bytes=len(content),
@@ -132,6 +113,9 @@ async def create_document(
             raise
 
         try:
+            await get_workspace(session, workspace_id, user_id, for_update=True)
+            await _check_document_quota(session, workspace_id)
+
             session.add(document)
             await session.flush()
             await session.refresh(document)
@@ -260,14 +244,18 @@ async def get_workspace(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
+    *,
+    for_update: bool = False,
 ) -> Workspace:
-    result = await session.execute(
-        select(Workspace).where(
-            Workspace.id == workspace_id,
-            Workspace.owner_id == user_id,
-        )
+    query = select(Workspace).where(
+        Workspace.id == workspace_id,
+        Workspace.owner_id == user_id,
     )
 
+    if for_update:
+        query = query.with_for_update()
+
+    result = await session.execute(query)
     workspace = result.scalar_one_or_none()
 
     if workspace is None:
