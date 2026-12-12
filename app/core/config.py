@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     auth_rate_limit_window_seconds: int = Field(default=60, gt=0)
     auth_login_rate_limit: int = Field(default=5, gt=0)
     auth_register_rate_limit: int = Field(default=3, gt=0)
+    auth_refresh_rate_limit: int = Field(default=10, gt=0)
+
+    document_upload_rate_limit: int = Field(default=10, gt=0)
+    document_retry_rate_limit: int = Field(default=5, gt=0)
+    document_rate_limit_window_seconds: int = Field(default=60, gt=0)
 
     workspace_max_per_user: int = Field(default=3, ge=1)
     max_documents_per_workspace: int = Field(default=10, ge=1)

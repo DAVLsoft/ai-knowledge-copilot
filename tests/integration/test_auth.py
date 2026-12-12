@@ -609,6 +609,34 @@ async def test_refresh_rejects_unknown_and_expired_tokens(
     )
 
 
+async def test_refresh_rate_limit_blocks_rotation(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "auth_refresh_rate_limit", 2)
+    user = await create_user(db_session)
+    tokens = await create_auth_session(db_session, user)
+
+    assert (await client.post("/api/v1/refresh")).status_code == 401
+    refreshed = await client.post(
+        "/api/v1/refresh", headers={"Cookie": f"refresh_token={tokens.refresh_token}"}
+    )
+    assert refreshed.status_code == 200
+    replacement = refreshed.cookies["refresh_token"]
+
+    blocked = await client.post(
+        "/api/v1/refresh", headers={"Cookie": f"refresh_token={replacement}"}
+    )
+    assert blocked.status_code == 429
+    assert blocked.json() == {"detail": "Too many requests. Try again later."}
+    assert "set-cookie" not in blocked.headers
+
+    stored = await db_session.scalar(
+        select(RefreshSession).where(RefreshSession.token_hash == hash_refresh_token(replacement))
+    )
+    assert stored is not None
+    assert stored.consumed_at is None
+
+
 async def test_refresh_rejects_missing_cookie(
     client: AsyncClient,
 ) -> None:

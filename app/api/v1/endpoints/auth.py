@@ -135,6 +135,7 @@ async def login(
     response_model=TokenRead,  # noqa: FAST001 -- Keep explicit API response contract.
     responses=documented_errors(
         HTTPStatus.UNAUTHORIZED,
+        HTTPStatus.TOO_MANY_REQUESTS,
         include_bearer_challenge=False,
     ),
 )
@@ -145,7 +146,17 @@ async def refresh(
     ],
     response: Response,
     session: SessionDep,
+    request: Request,
 ) -> TokenRead:
+    client_ip = request.client.host if request.client else "unknown"
+
+    await enforce_rate_limit(
+        session=session,
+        key=f"refresh:{client_ip}",
+        limit=settings.auth_refresh_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
+
     if not refresh_token:
         raise UnauthorizedError(
             "Refresh token is missing",

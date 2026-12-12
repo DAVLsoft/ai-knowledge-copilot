@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, File, Query, UploadFile, status
 
 from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep
+from app.core.config import settings
 from app.exception_handlers import documented_errors
 from app.models import Document
 from app.schemas.document import DocumentListParams, DocumentRead
@@ -20,6 +21,7 @@ from app.services.document import (
 from app.services.document import (
     retry_document as retry_document_service,
 )
+from app.services.rate_limit import enforce_rate_limit
 
 router = APIRouter(tags=["Documents"])
 
@@ -32,6 +34,7 @@ router = APIRouter(tags=["Documents"])
         HTTPStatus.NOT_FOUND,
         HTTPStatus.CONFLICT,
         HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        HTTPStatus.TOO_MANY_REQUESTS,
     ),
 )
 async def upload_document(
@@ -43,6 +46,13 @@ async def upload_document(
     storage: StorageDep,
     file: Annotated[UploadFile, File()],
 ) -> Document:
+    await enforce_rate_limit(
+        session=session,
+        key=f"upload:{current_user.id}",
+        limit=settings.document_upload_rate_limit,
+        window_seconds=settings.document_rate_limit_window_seconds,
+    )
+
     document = await create_document(
         session=session,
         workspace_id=workspace_id,
@@ -99,6 +109,7 @@ async def list_documents(
         HTTPStatus.NOT_FOUND,
         HTTPStatus.CONFLICT,
         HTTPStatus.UNPROCESSABLE_ENTITY,
+        HTTPStatus.TOO_MANY_REQUESTS,
     ),
 )
 async def retry_document(
@@ -109,6 +120,13 @@ async def retry_document(
     ai_service: AIServiceDep,
     storage: StorageDep,
 ) -> Document:
+    await enforce_rate_limit(
+        session=session,
+        key=f"retry:{current_user.id}",
+        limit=settings.document_retry_rate_limit,
+        window_seconds=settings.document_rate_limit_window_seconds,
+    )
+
     document = await retry_document_service(session, document_id, current_user.id)
     background_tasks.add_task(
         process_document,
