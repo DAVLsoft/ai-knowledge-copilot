@@ -701,8 +701,8 @@ async def test_logout_rejects_missing_cookie(
 
 @pytest.mark.parametrize(
     "case",
-    ["expired", "revoked"],
-    ids=["expired-token", "revoked-token"],
+    ["unknown", "expired", "revoked"],
+    ids=["unknown-token", "expired-token", "revoked-token"],
 )
 async def test_logout_clears_cookie_for_unusable_refresh_token(
     client: AsyncClient,
@@ -735,7 +735,11 @@ async def test_logout_clears_cookie_for_unusable_refresh_token(
         headers={"Cookie": f"refresh_token={refresh_token}"},
     )
 
-    assert response.status_code == 204
+    expected_status = 401 if case == "unknown" else 204
+    assert response.status_code == expected_status
+
+    if case == "unknown":
+        assert response.json() == {"detail": "Invalid refresh token"}
 
     deletion_cookie = next(
         header
