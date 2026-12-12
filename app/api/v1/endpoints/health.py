@@ -21,6 +21,7 @@ async def liveness() -> HealthRead:
 async def readiness(session: SessionDep) -> HealthRead:
     try:
         await session.execute(text("SELECT 1"))
-    except (OSError, SQLAlchemyError) as exc:
+    except (OSError, SQLAlchemyError, TimeoutError) as exc:
         raise ServiceUnavailableError("Database unavailable") from exc
+
     return HealthRead()

@@ -203,6 +203,10 @@ def test_retrieval_settings_defaults_and_validation() -> None:
 async def test_lifespan_warns_when_gemini_token_is_missing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    monkeypatch.setattr(
+        "app.main._recover_stale_documents",
+        AsyncMock(),
+    )
     monkeypatch.setattr(settings, "embedding_provider", "gemini")
     monkeypatch.setattr(settings, "gemini_api_key", None)
 

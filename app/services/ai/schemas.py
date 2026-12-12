@@ -70,7 +70,7 @@ class IngestionResult(BaseModel):
 
     document_id: UUID
     workspace_id: UUID
-    chunk_count: int = Field(ge=1)
+    chunk_count: int = Field(ge=0)
 
 
 class WorkspaceAnswer(BaseModel):

@@ -10,9 +10,18 @@ engine = create_async_engine(
     pool_pre_ping=True,
     pool_size=10,
     max_overflow=20,
+    pool_timeout=settings.db_pool_timeout_seconds,
+    connect_args={
+        "timeout": settings.db_connect_timeout_seconds,
+        "command_timeout": settings.db_query_timeout_seconds,
+    },
 )
 
-SessionLocal = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+SessionLocal = async_sessionmaker(
+    engine,
+    expire_on_commit=False,
+    autoflush=False,
+)
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
