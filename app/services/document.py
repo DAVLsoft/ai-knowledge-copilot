@@ -19,6 +19,7 @@ from app.core.errors import (
     DocumentNotFoundError,
     DocumentQuotaExceededError,
     FileTooLargeError,
+    UnprocessableEntityError,
     UnsupportedFileTypeError,
     WorkspaceNotFoundError,
 )
@@ -94,7 +95,11 @@ async def create_document(
             user_id=user_id,
         )
 
-        file_extension = Path(file.filename or "").suffix.lower()
+        filename = file.filename or "unnamed"
+        if len(filename) > 255:
+            raise UnprocessableEntityError("Filename must not exceed 255 characters")
+
+        file_extension = Path(filename).suffix.lower()
 
         allowed_formats = ", ".join(
             extension.lstrip(".").upper() for extension in sorted(SUPPORTED_EXTENSIONS)
@@ -108,7 +113,6 @@ async def create_document(
         await ensure_document_quota(session, workspace.id)
 
         content, sha256_hash = await _read_upload(file)
-        filename = file.filename or "unnamed"
         await asyncio.to_thread(extract_segments_from_bytes, content, filename)
 
         storage_key = f"documents/{uuid.uuid4()}{file_extension}"

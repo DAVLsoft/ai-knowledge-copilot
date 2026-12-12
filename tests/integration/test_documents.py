@@ -95,6 +95,41 @@ async def test_upload_stops_reading_oversized_request(client: AsyncClient) -> No
 
 
 @pytest.mark.usefixtures("worker_session")
+async def test_upload_filename_length_boundary(
+    client: AsyncClient, db_session: AsyncSession, storage: LocalStorage
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    login = await client.post("/api/v1/login", data={"username": user.email, "password": PASSWORD})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    path = f"/api/v1/workspaces/{workspace.id}/documents"
+
+    rejected = await client.post(
+        path,
+        headers=headers,
+        files={"file": ("x" * 252 + ".txt", b"Example document", "text/plain")},
+    )
+    assert rejected.status_code == 422
+    assert rejected.json() == {"detail": "Filename must not exceed 255 characters"}
+    assert (
+        await db_session.scalar(select(Document.id).where(Document.workspace_id == workspace.id))
+        is None
+    )
+    assert not storage.get_path("documents").exists()
+
+    filename = "x" * 251 + ".txt"
+    accepted = await client.post(
+        path, headers=headers, files={"file": (filename, b"Example document", "text/plain")}
+    )
+    assert accepted.status_code == 201
+    assert accepted.json()["filename"] == filename
+    document = await db_session.get(Document, uuid.UUID(accepted.json()["id"]))
+    assert document is not None
+    assert document.filename == filename
+    assert document.file_path.endswith(".txt")
+
+
+@pytest.mark.usefixtures("worker_session")
 @pytest.mark.parametrize("file_size", [None, MAX_FILE_SIZE], ids=["small", "exact-limit"])
 async def test_upload_document(
     client: AsyncClient,
