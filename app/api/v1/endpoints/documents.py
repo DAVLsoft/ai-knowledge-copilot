@@ -1,8 +1,13 @@
+import asyncio
 import uuid
+from collections.abc import AsyncIterator
 from http import HTTPStatus
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, BinaryIO
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, File, Query, UploadFile, status
+from fastapi.responses import StreamingResponse
 
 from app.api.deps import AIServiceDep, CurrentUser, SessionDep, StorageDep
 from app.core.config import settings
@@ -13,6 +18,7 @@ from app.schemas.pagination import DocumentListResponse
 from app.services.document import (
     create_document,
     get_documents,
+    open_document_content,
     process_document,
 )
 from app.services.document import (
@@ -97,6 +103,58 @@ async def list_documents(
         total=total,
         limit=params.limit,
         offset=params.offset,
+    )
+
+
+async def _stream_file(file_stream: BinaryIO) -> AsyncIterator[bytes]:
+    try:
+        while chunk := await asyncio.to_thread(file_stream.read, 64 * 1024):
+            yield chunk
+    finally:
+        await asyncio.to_thread(file_stream.close)
+
+
+@router.get(
+    "/workspaces/{workspace_id}/documents/{document_id}/content",
+    responses=documented_errors(
+        HTTPStatus.UNAUTHORIZED,
+        HTTPStatus.NOT_FOUND,
+    ),
+)
+async def get_document_content(
+    session: SessionDep,
+    workspace_id: uuid.UUID,
+    document_id: uuid.UUID,
+    current_user: CurrentUser,
+    storage: StorageDep,
+) -> StreamingResponse:
+    document, file_stream = await open_document_content(
+        session=session,
+        workspace_id=workspace_id,
+        document_id=document_id,
+        user_id=current_user.id,
+        storage=storage,
+    )
+
+    content_types = {
+        ".pdf": "application/pdf",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".txt": "text/plain",
+        ".md": "text/markdown",
+    }
+    media_type = content_types.get(
+        Path(document.filename).suffix.lower(),
+        "application/octet-stream",
+    )
+    safe_filename = quote(document.filename, safe="")
+
+    return StreamingResponse(
+        _stream_file(file_stream),
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f"attachment; filename*=UTF-8''{safe_filename}",
+        },
     )
 
 

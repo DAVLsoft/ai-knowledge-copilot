@@ -1,3 +1,4 @@
+from io import BytesIO
 from pathlib import PurePosixPath
 
 
@@ -28,6 +29,9 @@ class FakeStorage:
             return self.files[normalized]
         except KeyError:
             raise FileNotFoundError(key) from None
+
+    async def open(self, key: str) -> BytesIO:
+        return BytesIO(await self.read(key))
 
     async def delete(self, key: str) -> None:
         self.files.pop(self._validate_key(key), None)
