@@ -1590,9 +1590,7 @@ async def test_get_document_content_streams_bytes_with_safe_headers(
     assert response.content == content
     assert response.headers["content-type"].startswith(expected_content_type)
     assert response.headers["x-content-type-options"] == "nosniff"
-    assert response.headers["content-disposition"].startswith(
-        "attachment; filename*=UTF-8''"
-    )
+    assert response.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
     assert "\r" not in response.headers["content-disposition"]
     assert "\n" not in response.headers["content-disposition"]
     if "\r\n" in filename:
