@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     auth_rate_limit_window_seconds: int = Field(default=60, gt=0)
     auth_login_rate_limit: int = Field(default=5, gt=0)
     auth_register_rate_limit: int = Field(default=3, gt=0)
+    auth_refresh_rate_limit: int = Field(default=10, gt=0)
+
+    document_upload_rate_limit: int = Field(default=10, gt=0)
+    document_retry_rate_limit: int = Field(default=5, gt=0)
+    document_rate_limit_window_seconds: int = Field(default=60, gt=0)
 
     workspace_max_per_user: int = Field(default=3, ge=1)
     max_documents_per_workspace: int = Field(default=10, ge=1)
@@ -61,6 +66,16 @@ class Settings(BaseSettings):
 
         return self
 
+    @model_validator(mode="after")
+    def validate_document_lease_settings(self) -> "Settings":
+        if self.document_lease_heartbeat_interval_seconds >= self.document_pending_timeout_seconds:
+            raise ValueError(
+                "DOCUMENT_LEASE_HEARTBEAT_INTERVAL_SECONDS must be less "
+                "than DOCUMENT_PENDING_TIMEOUT_SECONDS"
+            )
+
+        return self
+
     @property
     def refresh_cookie_max_age(self) -> int:
         if self.auth_refresh_cookie_max_age is not None:
@@ -73,6 +88,13 @@ class Settings(BaseSettings):
     postgres_user: str
     postgres_password: SecretStr
     postgres_db: str
+
+    document_pending_timeout_seconds: int = Field(default=300, gt=0)
+    document_recovery_interval_seconds: int = Field(default=60, gt=0)
+    document_lease_heartbeat_interval_seconds: int = Field(default=60, gt=0)
+    db_connect_timeout_seconds: int = Field(default=3, gt=0)
+    db_pool_timeout_seconds: int = Field(default=5, gt=0)
+    db_query_timeout_seconds: int = Field(default=3, gt=0)
 
     embedding_provider: Literal["gemini", "deterministic"] = "gemini"
     gemini_api_key: SecretStr | None = None

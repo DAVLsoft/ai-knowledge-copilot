@@ -54,6 +54,10 @@ class Document(TimestampMixin, Base):
     )
     failure_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
+    processing_token: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        nullable=True,
+    )
     workspace: Mapped["Workspace"] = relationship(
         back_populates="documents",
     )

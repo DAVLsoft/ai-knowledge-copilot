@@ -62,6 +62,7 @@ class StubAIService:
         workspace_id: UUID,
         file_path: str | Path,
         filename: str,
+        processing_token: UUID | None = None,
     ) -> IngestionResult:
         self._raise_injected_failure()
         segments = await extract_document(file_path, filename)

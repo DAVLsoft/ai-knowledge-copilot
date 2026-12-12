@@ -230,11 +230,15 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
 ) -> None:
     owner = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=owner.id)
+
     chat_session = await create_chat_session(
         db_session,
         workspace_id=workspace.id,
         user_id=owner.id,
     )
+
+    db_session.add(chat_session)
+    await db_session.flush()
 
     documents = [
         Document(

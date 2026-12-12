@@ -26,6 +26,7 @@ from app.services.ai import (
     TransientEmbeddingError,
     l2_normalize,
 )
+from app.services.document_errors import DocumentLeaseLostError
 
 
 def _dot(a: Sequence[float], b: Sequence[float]) -> float:
@@ -289,3 +290,66 @@ async def test_pgvector_service_validation_and_di_factory(
     gem_service = get_embedding_service()
     assert isinstance(gem_service.provider, GeminiEmbeddingProvider)
     get_embedding_service.cache_clear()
+
+
+@pytest.mark.parametrize("with_token", [False, True])
+async def test_pgvector_ingest_checks_document_existence_after_embedding(
+    tmp_path: Path,
+    with_token: bool,
+) -> None:
+    file_path = tmp_path / "deleted.txt"
+    file_path.write_text("Some searchable document content.", encoding="utf-8")
+
+    missing_result = MagicMock()
+    missing_result.scalar_one_or_none.return_value = None
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=missing_result)
+    session.add_all = MagicMock()
+
+    session_ctx = MagicMock()
+    session_ctx.__aenter__ = AsyncMock(return_value=session)
+    session_ctx.__aexit__ = AsyncMock(return_value=None)
+    session_ctx.begin = MagicMock(return_value=session_ctx)
+
+    # Support `async with self._session_factory() as session, session.begin():`
+    begin_ctx = MagicMock()
+    begin_ctx.__aenter__ = AsyncMock(return_value=None)
+    begin_ctx.__aexit__ = AsyncMock(return_value=None)
+    session.begin = MagicMock(return_value=begin_ctx)
+
+    session_factory = MagicMock(return_value=session_ctx)
+    embedder = BatchedEmbeddingService(
+        DeterministicEmbeddingProvider(dimensions=EMBEDDING_DIMENSIONS)
+    )
+    service = PgVectorAIService(session_factory=session_factory, embedder=embedder)
+
+    doc_id = uuid.uuid4()
+    ws_id = uuid.uuid4()
+    token = uuid.uuid4() if with_token else None
+
+    if with_token:
+        with pytest.raises(DocumentLeaseLostError, match="lease has been lost"):
+            await service.ingest_document(
+                document_id=doc_id,
+                workspace_id=ws_id,
+                file_path=file_path,
+                filename="deleted.txt",
+                processing_token=token,
+            )
+    else:
+        result = await service.ingest_document(
+            document_id=doc_id,
+            workspace_id=ws_id,
+            file_path=file_path,
+            filename="deleted.txt",
+            processing_token=None,
+        )
+        assert result.document_id == doc_id
+        assert result.workspace_id == ws_id
+        assert result.chunk_count == 0
+
+    # Only the existence check SELECT ... FOR UPDATE ran; no chunk DELETE or add_all.
+    session.execute.assert_awaited_once()
+    assert "FROM documents" in str(session.execute.await_args.args[0])
+    session.add_all.assert_not_called()

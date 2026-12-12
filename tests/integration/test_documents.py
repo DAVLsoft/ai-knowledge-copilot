@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import uuid
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -14,13 +15,20 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.api.deps import get_ai_service, get_storage
+from app.core.config import settings
 from app.core.errors import ConflictError
 from app.main import app
 from app.models.document import Document, DocumentStatus
 from app.models.user import User
 from app.services.ai import AIService
-from app.services.document import MAX_FILE_SIZE, retry_document
+from app.services.auth import create_auth_session
+from app.services.document import (
+    MAX_FILE_SIZE,
+    recover_stale_pending_documents,
+    retry_document,
+)
 from app.services.storage import LocalStorage
+from tests.fakes.storage import FakeStorage
 from tests.integration.factories import PASSWORD, create_user, create_workspace
 
 
@@ -52,6 +60,58 @@ def worker_session(
         join_transaction_mode="create_savepoint",
     )
     monkeypatch.setattr("app.services.document.SessionLocal", factory)
+
+
+@pytest.mark.usefixtures("worker_session")
+async def test_upload_and_retry_rate_limits_are_independent(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    fake_storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "document_upload_rate_limit", 1)
+    monkeypatch.setattr(settings, "document_retry_rate_limit", 1)
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    tokens = await create_auth_session(db_session, user)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    retryable = [
+        Document(
+            workspace_id=workspace.id,
+            filename=f"{name}.txt",
+            file_path=f"documents/{name}.txt",
+            status=DocumentStatus.FAILED,
+        )
+        for name in ("first", "second")
+    ]
+    db_session.add_all(retryable)
+    await db_session.commit()
+    first_id, second_id = (document.id for document in retryable)
+    for document in retryable:
+        await fake_storage.save(document.file_path, b"Retry document")
+
+    path = f"/api/v1/workspaces/{workspace.id}/documents"
+    for filename, expected in (("original.txt", 201), ("blocked.txt", 429)):
+        response = await client.post(
+            path, headers=headers, files={"file": (filename, b"Test document", "text/plain")}
+        )
+        assert response.status_code == expected
+    assert response.json() == {"detail": "Too many requests. Try again later."}
+    assert len(fake_storage.files) == 3
+    assert (
+        await db_session.scalar(select(Document.id).where(Document.filename == "blocked.txt"))
+        is None
+    )
+
+    for document_id, expected in ((first_id, 202), (second_id, 429)):
+        response = await client.post(f"/api/v1/documents/{document_id}/retry", headers=headers)
+        assert response.status_code == expected
+    assert response.json() == {"detail": "Too many requests. Try again later."}
+    assert (
+        await db_session.scalar(select(Document.status).where(Document.id == second_id))
+        == DocumentStatus.FAILED
+    )
 
 
 async def test_upload_stops_reading_oversized_request(client: AsyncClient) -> None:
@@ -1093,7 +1153,17 @@ async def test_upload_document_commit_error(
     )
     access_token = login.json()["access_token"]
 
-    async def failing_commit() -> NoReturn:
+    commit = db_session.commit
+    save = AsyncMock(wraps=storage.save)
+    monkeypatch.setattr(storage, "save", save)
+    attempts = 0
+
+    async def failing_commit() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await commit()  # Persist the rate-limit counter before failing the document write.
+            return
         raise RuntimeError("Database commit failed")
 
     monkeypatch.setattr(db_session, "commit", failing_commit)
@@ -1111,6 +1181,7 @@ async def test_upload_document_commit_error(
     documents_dir = storage.get_path("documents")
     assert not documents_dir.exists() or not any(documents_dir.iterdir())
 
+    save.assert_awaited_once()
     rollback_mock.assert_awaited_once()
 
 
@@ -1327,3 +1398,93 @@ async def test_delete_document_when_file_missing(
     assert result.scalar_one_or_none() is None
 
     assert not await storage.exists(storage_key)
+
+
+async def test_recover_stale_pending_documents(
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+
+    now = datetime.now(UTC)
+    stale_time = now - timedelta(minutes=10)
+    fresh_time = now - timedelta(minutes=1)
+
+    stale_document = Document(
+        workspace_id=workspace.id,
+        filename="stale.txt",
+        file_path="documents/stale.txt",
+        status=DocumentStatus.PENDING,
+        updated_at=stale_time,
+    )
+
+    fresh_document = Document(
+        workspace_id=workspace.id,
+        filename="fresh.txt",
+        file_path="documents/fresh.txt",
+        status=DocumentStatus.PENDING,
+        updated_at=fresh_time,
+    )
+
+    processed_document = Document(
+        workspace_id=workspace.id,
+        filename="processed.txt",
+        file_path="documents/processed.txt",
+        status=DocumentStatus.PROCESSED,
+        updated_at=stale_time,
+    )
+
+    failed_document = Document(
+        workspace_id=workspace.id,
+        filename="failed.txt",
+        file_path="documents/failed.txt",
+        status=DocumentStatus.FAILED,
+        failure_reason="Previous processing error",
+        updated_at=stale_time,
+    )
+
+    db_session.add_all(
+        [
+            stale_document,
+            fresh_document,
+            processed_document,
+            failed_document,
+        ]
+    )
+    await db_session.commit()
+
+    recovered_count = await recover_stale_pending_documents(
+        db_session,
+        timeout_seconds=300,
+    )
+
+    assert recovered_count == 1
+
+    result = await db_session.execute(
+        select(Document)
+        .where(Document.workspace_id == workspace.id)
+        .execution_options(populate_existing=True)
+    )
+    documents = {document.filename: document for document in result.scalars().all()}
+
+    assert documents["stale.txt"].status == DocumentStatus.FAILED
+
+    failure_reason = documents["stale.txt"].failure_reason
+
+    assert failure_reason is not None
+    assert "300 seconds" in failure_reason
+    assert "retry" in failure_reason.lower()
+
+    assert documents["fresh.txt"].status == DocumentStatus.PENDING
+
+    assert documents["processed.txt"].status == DocumentStatus.PROCESSED
+
+    assert documents["failed.txt"].status == DocumentStatus.FAILED
+    assert documents["failed.txt"].failure_reason == "Previous processing error"
+
+    second_recovery_count = await recover_stale_pending_documents(
+        db_session,
+        timeout_seconds=300,
+    )
+
+    assert second_recovery_count == 0

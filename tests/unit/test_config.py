@@ -84,3 +84,29 @@ def test_gemini_is_default_and_required_in_production() -> None:
         gemini_api_key="valid-gemini-token",
     )
     assert prod_settings.has_gemini_api_key is True
+
+
+def test_document_lease_heartbeat_interval_defaults_to_60_seconds() -> None:
+    settings = build_settings()
+
+    assert settings.document_lease_heartbeat_interval_seconds == 60
+
+
+def test_document_lease_heartbeat_interval_accepts_valid_value() -> None:
+    settings = build_settings(
+        document_pending_timeout_seconds=300,
+        document_lease_heartbeat_interval_seconds=60,
+    )
+
+    assert settings.document_lease_heartbeat_interval_seconds == 60
+
+
+@pytest.mark.parametrize("heartbeat_interval", [300, 360])
+def test_document_lease_heartbeat_must_be_less_than_timeout(
+    heartbeat_interval: int,
+) -> None:
+    with pytest.raises(ValidationError, match="must be less"):
+        build_settings(
+            document_pending_timeout_seconds=300,
+            document_lease_heartbeat_interval_seconds=heartbeat_interval,
+        )
