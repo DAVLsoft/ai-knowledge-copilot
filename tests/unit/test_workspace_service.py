@@ -1,5 +1,9 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Literal, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -14,6 +18,7 @@ from app.core.errors import ConflictError, WorkspaceQuotaExceededError
 from app.db.session import get_session
 from app.models.workspace import Workspace
 from app.services import workspace as workspace_service
+from tests.fakes.storage import FakeStorage
 
 
 def make_session() -> MagicMock:
@@ -542,6 +547,41 @@ async def test_delete_workspace_rolls_back_and_restores_files(
             "documents/report.txt",
             b"document content",
         )
+
+
+async def test_delete_workspace_writes_each_backup_before_reading_the_next_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = make_session()
+    workspace = Workspace(name="Engineering", owner_id=uuid4())
+    session.scalar.return_value = workspace
+    keys = ("documents/first.txt", "documents/second.txt")
+    documents_result = MagicMock()
+    documents_result.all.return_value = [SimpleNamespace(file_path=key) for key in keys]
+    session.scalars.return_value = documents_result
+    storage = FakeStorage()
+    await storage.save(keys[0], b"First backup")
+    await storage.save(keys[1], b"Second backup")
+    read = storage.read
+
+    async def check_previous_backup(key: str) -> bytes:
+        if key == keys[1]:
+            backup_dir = await asyncio.to_thread(lambda: next(tmp_path.iterdir()))
+            assert await asyncio.to_thread((backup_dir / "0").read_bytes) == b"First backup"
+        return await read(key)
+
+    monkeypatch.setattr(storage, "read", check_previous_backup)
+    monkeypatch.setattr(
+        workspace_service, "TemporaryDirectory", partial(TemporaryDirectory, dir=tmp_path)
+    )
+    assert await workspace_service.delete_workspace(
+        cast(AsyncSession, session),
+        workspace_id=uuid4(),
+        owner_id=workspace.owner_id,
+        storage=storage,
+    )
+    assert not storage.files
+    assert not await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
 
 
 async def test_delete_workspace_logs_file_restore_failure(

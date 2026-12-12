@@ -1,4 +1,7 @@
+import asyncio
 import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import UUID
 
@@ -179,43 +182,40 @@ async def delete_workspace(
     if workspace is None:
         return False
 
-    deleted_keys: list[str] = []
-    backups: dict[str, bytes] = {}
+    with TemporaryDirectory(prefix="copilot-workspace-delete-") as backup_dir:
+        deleted_keys: list[str] = []
+        backups: dict[str, Path] = {}
 
-    try:
-        documents_result = await session.scalars(
-            select(Document).where(Document.workspace_id == workspace.id)
-        )
-        documents = documents_result.all()
+        try:
+            documents_result = await session.scalars(
+                select(Document).where(Document.workspace_id == workspace.id)
+            )
+            for document in documents_result.all():
+                storage_key = document.file_path
+                if storage_key in backups or not await storage.exists(storage_key):
+                    continue
+                backup = Path(backup_dir) / str(len(backups))
+                await asyncio.to_thread(backup.write_bytes, await storage.read(storage_key))
+                backups[storage_key] = backup
 
-        for document in documents:
-            storage_key = document.file_path
+            for storage_key in backups:
+                deleted_keys.append(storage_key)
+                await storage.delete(storage_key)
 
-            if storage_key in backups:
-                continue
+            await session.delete(workspace)
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            for storage_key in deleted_keys:
+                try:
+                    await storage.save(
+                        storage_key, await asyncio.to_thread(backups[storage_key].read_bytes)
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to restore file %s after workspace deletion error",
+                        storage_key,
+                    )
+            raise
 
-            if await storage.exists(storage_key):
-                backups[storage_key] = await storage.read(storage_key)
-
-        for storage_key in backups:
-            deleted_keys.append(storage_key)
-            await storage.delete(storage_key)
-
-        await session.delete(workspace)
-        await session.commit()
-
-        return True
-
-    except Exception:
-        await session.rollback()
-
-        for storage_key in deleted_keys:
-            try:
-                await storage.save(storage_key, backups[storage_key])
-            except Exception:
-                logger.exception(
-                    "Failed to restore file %s after workspace deletion error",
-                    storage_key,
-                )
-
-        raise
+    return True
