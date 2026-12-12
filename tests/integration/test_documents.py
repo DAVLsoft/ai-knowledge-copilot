@@ -1523,3 +1523,206 @@ async def test_recover_stale_pending_documents(
     )
 
     assert second_recovery_count == 0
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected_content_type"),
+    [
+        ("guide.pdf", "application/pdf"),
+        (
+            "guide.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        ("guide.txt", "text/plain"),
+        ("guide.md", "text/markdown"),
+        ("guide\r\nX-Injected: true.txt", "text/plain"),
+    ],
+)
+async def test_get_document_content_streams_bytes_with_safe_headers(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    fake_storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    expected_content_type: str,
+) -> None:
+    class TrackingStream(BytesIO):
+        def __init__(self, content: bytes) -> None:
+            super().__init__(content)
+            self.read_sizes: list[int] = []
+
+        def read(self, size: int | None = -1) -> bytes:
+            self.read_sizes.append(-1 if size is None else size)
+            return super().read(size)
+
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    content = b"x" * (64 * 1024 * 2 + 17)
+    document = Document(
+        workspace_id=workspace.id,
+        filename=filename,
+        file_path=f"documents/{filename}",
+        file_size_bytes=len(content),
+        status=DocumentStatus.PROCESSED,
+    )
+    db_session.add(document)
+    await db_session.commit()
+    await fake_storage.save(document.file_path, content)
+
+    stream = TrackingStream(content)
+
+    async def open_stream(_: str) -> TrackingStream:
+        return stream
+
+    monkeypatch.setattr(fake_storage, "open", open_stream)
+
+    login = await client.post(
+        "/api/v1/login",
+        data={"username": user.email, "password": PASSWORD},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    response = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/documents/{document.id}/content",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.content == content
+    assert response.headers["content-type"].startswith(expected_content_type)
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["content-disposition"].startswith(
+        "attachment; filename*=UTF-8''"
+    )
+    assert "\r" not in response.headers["content-disposition"]
+    assert "\n" not in response.headers["content-disposition"]
+    if "\r\n" in filename:
+        assert "%0D%0A" in response.headers["content-disposition"]
+    assert len(stream.read_sizes) == 4
+    assert all(size == 64 * 1024 for size in stream.read_sizes)
+    assert stream.closed
+
+
+async def test_get_document_content_requires_authentication(
+    client: AsyncClient,
+) -> None:
+    response = await client.get(
+        f"/api/v1/workspaces/{uuid.uuid4()}/documents/{uuid.uuid4()}/content"
+    )
+
+    assert response.status_code == 401
+
+
+async def test_get_document_content_hides_foreign_workspace_documents(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    fake_storage: FakeStorage,
+) -> None:
+    owner = await create_user(db_session)
+    other_user = await create_user(
+        db_session,
+        email="other@example.com",
+        username="otheruser",
+    )
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+    another_workspace = await create_workspace(
+        db_session,
+        owner_id=owner.id,
+        name="Another Workspace",
+    )
+    document = Document(
+        workspace_id=workspace.id,
+        filename="private.txt",
+        file_path="documents/private.txt",
+        status=DocumentStatus.PROCESSED,
+    )
+    db_session.add(document)
+    await db_session.commit()
+    await fake_storage.save(document.file_path, b"private content")
+
+    login = await client.post(
+        "/api/v1/login",
+        data={"username": other_user.email, "password": PASSWORD},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    response = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/documents/{document.id}/content",
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Document not found"
+
+    owner_login = await client.post(
+        "/api/v1/login",
+        data={"username": owner.email, "password": PASSWORD},
+    )
+    owner_headers = {"Authorization": f"Bearer {owner_login.json()['access_token']}"}
+    wrong_workspace_response = await client.get(
+        f"/api/v1/workspaces/{another_workspace.id}/documents/{document.id}/content",
+        headers=owner_headers,
+    )
+    missing_document_response = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/documents/{uuid.uuid4()}/content",
+        headers=owner_headers,
+    )
+
+    assert wrong_workspace_response.status_code == 404
+    assert missing_document_response.status_code == 404
+
+
+async def test_get_document_content_returns_404_when_file_is_missing(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    document = Document(
+        workspace_id=workspace.id,
+        filename="missing.txt",
+        file_path="documents/missing.txt",
+        status=DocumentStatus.PROCESSED,
+    )
+    db_session.add(document)
+    await db_session.commit()
+
+    login = await client.post(
+        "/api/v1/login",
+        data={"username": user.email, "password": PASSWORD},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    response = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/documents/{document.id}/content",
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Document content not found"
+
+
+async def test_get_document_content_rejects_storage_traversal_key(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    document = Document(
+        workspace_id=workspace.id,
+        filename="secret.txt",
+        file_path="../secret.txt",
+        status=DocumentStatus.PROCESSED,
+    )
+    db_session.add(document)
+    await db_session.commit()
+
+    login = await client.post(
+        "/api/v1/login",
+        data={"username": user.email, "password": PASSWORD},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    response = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/documents/{document.id}/content",
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Document content not found"

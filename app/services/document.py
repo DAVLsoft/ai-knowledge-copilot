@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from fastapi import UploadFile
 from sqlalchemy import func, select, update
@@ -497,6 +497,35 @@ async def get_documents(
     )
 
     return result.all(), total
+
+
+async def open_document_content(
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+    document_id: uuid.UUID,
+    user_id: uuid.UUID,
+    storage: StorageBackend,
+) -> tuple[Document, BinaryIO]:
+    result = await session.execute(
+        select(Document)
+        .join(Workspace, Document.workspace_id == Workspace.id)
+        .where(
+            Document.id == document_id,
+            Document.workspace_id == workspace_id,
+            Workspace.owner_id == user_id,
+        )
+    )
+    document = result.scalar_one_or_none()
+
+    if document is None:
+        raise DocumentNotFoundError("Document not found")
+
+    try:
+        file_stream = await storage.open(document.file_path)
+    except (FileNotFoundError, ValueError):
+        raise DocumentNotFoundError("Document content not found") from None
+
+    return document, file_stream
 
 
 async def delete_document(

@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol
 
 
 class StorageBackend(Protocol):
@@ -11,6 +11,8 @@ class StorageBackend(Protocol):
     async def read(self, key: str) -> bytes:
         """Raise FileNotFoundError if the key does not exist."""
         ...
+
+    async def open(self, key: str) -> BinaryIO: ...
 
     async def delete(self, key: str) -> None: ...
 
@@ -65,3 +67,7 @@ class LocalStorage:
 
     async def exists(self, key: str) -> bool:
         return await asyncio.to_thread(self._path(key).is_file)
+
+    async def open(self, key: str) -> BinaryIO:
+        path = self._path(key)
+        return await asyncio.to_thread(path.open, "rb")
