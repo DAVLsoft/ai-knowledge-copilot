@@ -177,7 +177,9 @@ class GeminiEmbeddingProvider:
     ) -> httpx.Response:
         try:
             if self._client is not None:
-                return await self._client.post(url, json=payload, headers=headers)
+                return await self._client.post(
+                    url, json=payload, headers=headers, timeout=self._timeout
+                )
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 return await client.post(url, json=payload, headers=headers)
         except (httpx.TimeoutException, httpx.TransportError) as exc:

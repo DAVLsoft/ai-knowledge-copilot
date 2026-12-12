@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.models.chat_message import ChatMessageRole
+from app.schemas.chat_session import ChatMessageCreate
 from app.services.ai import SourceCitation
 
 
@@ -47,15 +48,7 @@ class WorkspaceListItem(WorkspaceRead):
     documents_count: int
 
 
-class ChatRequest(BaseModel):
-    question: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True,
-            min_length=1,
-            max_length=4000,
-        ),
-    ]
+class ChatRequest(ChatMessageCreate):
     chat_id: UUID
 
 

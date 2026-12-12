@@ -229,7 +229,14 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
 ) -> None:
     owner = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=owner.id)
-    chat = ChatSession(workspace_id=workspace.id, user_id=owner.id, title="Reports")
+
+    chat_session = ChatSession(
+        workspace_id=workspace.id,
+        user_id=owner.id,
+        title="Test chat",
+    )
+    db_session.add(chat_session)
+    await db_session.flush()
 
     documents = [
         Document(
@@ -241,7 +248,7 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
         for index in range(2)
     ]
 
-    db_session.add_all([chat, *documents])
+    db_session.add_all(documents)
     await db_session.flush()
 
     chunks = [
@@ -263,7 +270,7 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
     messages = [
         WorkspaceChatMessage(
             workspace_id=workspace.id,
-            chat_id=chat.id,
+            chat_id=chat_session.id,
             role=ChatMessageRole.USER,
             content=f"Message {index}",
             sources=[],
@@ -280,6 +287,7 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
     await db_session.commit()
 
     workspace_id = workspace.id
+    chat_session_id = chat_session.id
 
     tokens = await create_auth_session(db_session, owner)
     headers = {"Authorization": f"Bearer {tokens.access_token}"}
@@ -302,6 +310,11 @@ async def test_delete_workspace_cleans_up_multiple_related_records(
         await db_session.scalar(
             select(DocumentChunk).where(DocumentChunk.workspace_id == workspace_id)
         )
+        is None
+    )
+
+    assert (
+        await db_session.scalar(select(ChatSession).where(ChatSession.id == chat_session_id))
         is None
     )
 

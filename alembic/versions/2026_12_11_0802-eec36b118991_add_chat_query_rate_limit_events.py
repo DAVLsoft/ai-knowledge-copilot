@@ -1,7 +1,7 @@
 """add chat query rate limit events
 
 Revision ID: eec36b118991
-Revises: fad0fbde3950
+Revises: ceb515965370
 Create Date: 2026-12-11 08:02:23.216718+00:00
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "eec36b118991"
-down_revision: str | Sequence[str] | None = "fad0fbde3950"
+down_revision: str | Sequence[str] | None = "ceb515965370"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

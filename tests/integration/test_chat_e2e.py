@@ -146,8 +146,12 @@ async def test_upload_ingest_ask_returns_and_persists_citations_and_title(
     )
     assert chunk_count == 1
 
-    status, first = await _ask(client, headers, workspace.id, chat_id, VACATION_QUESTION)
-    assert status == 200
+    messages_path = f"/api/v1/chats/{chat_id}/messages"
+    response = await client.post(
+        messages_path, headers=headers, json={"question": VACATION_QUESTION}
+    )
+    assert response.status_code == 200
+    first = response.json()
     citations = first["citations"]
     assert isinstance(citations, list)
     assert len(citations) == 1
@@ -160,7 +164,7 @@ async def test_upload_ingest_ask_returns_and_persists_citations_and_title(
     assert llm.prompts[0].workspace_id == workspace.id
     assert [chunk.document_id for chunk in llm.prompts[0].chunks] == [UUID(document_id)]
 
-    history = await client.get(f"/api/v1/workspaces/{workspace.id}/chat/history", headers=headers)
+    history = await client.get(messages_path, headers=headers)
     assert [(m["role"], m["content"], m["sources"]) for m in history.json()] == [
         ("user", VACATION_QUESTION, []),
         ("assistant", first["answer"], citations),
@@ -235,7 +239,9 @@ async def test_chat_is_workspace_scoped_and_isolated_between_users(
     assert len(llm.prompts) == prompts_before
 
     alice_history = await client.get(
-        f"/api/v1/workspaces/{alice_ws.id}/chat/history", headers=alice_headers
+        f"/api/v1/workspaces/{alice_ws.id}/chat/history",
+        headers=alice_headers,
+        params={"chat_id": alice_chat},
     )
     assert [m["sources"] for m in alice_history.json()] == [[], []]
 
@@ -252,7 +258,9 @@ async def test_chat_is_workspace_scoped_and_isolated_between_users(
     status, wrong_workspace = await _ask(client, bob_headers, bob_ws.id, alice_chat, "anything")
     assert (status, wrong_workspace) == (404, {"detail": "Chat session not found"})
     denied_history = await client.get(
-        f"/api/v1/workspaces/{bob_ws.id}/chat/history", headers=alice_headers
+        f"/api/v1/workspaces/{bob_ws.id}/chat/history",
+        headers=alice_headers,
+        params={"chat_id": bob_chat},
     )
     assert denied_history.status_code == 404
 
@@ -391,7 +399,11 @@ async def test_chat_message_limit_returns_409_and_skips_llm(
 
     assert (status, rejected) == (409, {"detail": "Message limit reached for this chat"})
     assert len(llm.prompts) == 2
-    history = await client.get(f"/api/v1/workspaces/{workspace.id}/chat/history", headers=headers)
+    history = await client.get(
+        f"/api/v1/workspaces/{workspace.id}/chat/history",
+        headers=headers,
+        params={"chat_id": chat_id},
+    )
     assert len(history.json()) == 4
     status, _ = await _ask(client, headers, workspace.id, fresh_chat_id, VACATION_QUESTION)
     assert status == 200
@@ -427,17 +439,15 @@ async def test_chat_rate_limit_returns_429_per_user(
     assert status == 200
 
     clock.now.return_value = start + timedelta(seconds=59, milliseconds=250)
-    query_url = f"/api/v1/workspaces/{alice_ws.id}/chat"
-    payload = {"chat_id": alice_chat, "question": VACATION_QUESTION}
+    query_url = f"/api/v1/chats/{alice_chat}/messages"
+    payload = {"question": VACATION_QUESTION}
     limited = await client.post(query_url, headers=alice_headers, json=payload)
 
     assert limited.status_code == 429
     assert limited.json() == {"detail": "Too many requests. Try again later."}
     assert limited.headers["Retry-After"] == "1"
     assert len(llm.prompts) == 2
-    history = await client.get(
-        f"/api/v1/workspaces/{alice_ws.id}/chat/history", headers=alice_headers
-    )
+    history = await client.get(query_url, headers=alice_headers)
     assert len(history.json()) == 4
     status, _ = await _ask(client, bob_headers, bob_ws.id, bob_chat, VACATION_QUESTION)
     assert status == 200

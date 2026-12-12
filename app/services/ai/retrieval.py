@@ -10,6 +10,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError
+from app.models.document import Document, DocumentStatus
 from app.models.document_chunk import DocumentChunk
 from app.services.ai.embeddings import BatchedEmbeddingService
 from app.services.ai.schemas import RetrievedChunk
@@ -162,7 +163,12 @@ class WorkspaceRetriever:
                 DocumentChunk.metadata_json,
                 distance.label("distance"),
             )
-            .where(DocumentChunk.workspace_id == workspace_id)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                DocumentChunk.workspace_id == workspace_id,
+                Document.workspace_id == workspace_id,
+                Document.status == DocumentStatus.PROCESSED,
+            )
             .cte("workspace_chunks")
             .prefix_with("MATERIALIZED")
         )

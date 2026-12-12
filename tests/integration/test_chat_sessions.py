@@ -1,5 +1,6 @@
 from uuid import UUID, uuid4
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,11 +73,11 @@ async def test_chat_sessions_autotitle_from_first_prompt_and_separate_messages(
     second = (await client.post(f"{base}/chats", headers=headers, json={})).json()
     assert first["title"] == second["title"] == "New chat"
     first_id, second_id = first["id"], second["id"]
+    first_messages = f"/api/v1/chats/{first_id}/messages"
+    second_messages = f"/api/v1/chats/{second_id}/messages"
 
     question = "  Where\n is the company handbook? " * 4
-    response = await client.post(
-        f"{base}/chat", headers=headers, json={"chat_id": first_id, "question": question}
-    )
+    response = await client.post(first_messages, headers=headers, json={"question": question})
     assert response.status_code == 200
     chats = (await client.get(f"{base}/chats", headers=headers)).json()
     assert [(chat["id"], chat["title"]) for chat in chats] == [
@@ -91,20 +92,61 @@ async def test_chat_sessions_autotitle_from_first_prompt_and_separate_messages(
         json={"chat_id": first_id, "question": "Wrong workspace"},
     )
     assert wrong_chat.status_code == 404
-    for chat_id, prompt in ((first_id, "Follow-up"), (second_id, "A separate session")):
-        response = await client.post(
-            f"{base}/chat", headers=headers, json={"chat_id": chat_id, "question": prompt}
-        )
+    for path, prompt in ((first_messages, "Follow-up"), (second_messages, "A separate session")):
+        response = await client.post(path, headers=headers, json={"question": prompt})
         assert response.status_code == 200
     chats = (await client.get(f"{base}/chats", headers=headers)).json()
     assert [(chat["id"], chat["title"]) for chat in chats] == [
         (second_id, "A separate session"),
         (first_id, derive_chat_title(question)),
     ]
+    first_history = (await client.get(first_messages, headers=headers)).json()
+    second_history = (await client.get(second_messages, headers=headers)).json()
+    assert [message["content"] for message in first_history if message["role"] == "user"] == [
+        question.strip(),
+        "Follow-up",
+    ]
+    assert [message["content"] for message in second_history if message["role"] == "user"] == [
+        "A separate session"
+    ]
+    page = await client.get(first_messages, headers=headers, params={"offset": 2, "limit": 1})
+    assert page.json() == first_history[2:3]
+
+    assert (await client.delete(first_messages, headers=headers)).status_code == 204
+    assert (await client.get(first_messages, headers=headers)).json() == []
+    assert (await client.get(second_messages, headers=headers)).json() == second_history
+
     assert (await client.delete(f"/api/v1/chats/{second_id}", headers=headers)).status_code == 204
     remaining = await db_session.scalars(
-        select(WorkspaceChatMessage.chat_id).where(
-            WorkspaceChatMessage.workspace_id == workspace.id
-        )
+        select(WorkspaceChatMessage.id).where(WorkspaceChatMessage.chat_id == UUID(second_id))
     )
-    assert list(remaining) == [UUID(first_id)] * 4
+    assert remaining.all() == []
+    assert (await client.get(second_messages, headers=headers)).status_code == 404
+
+
+@pytest.mark.parametrize("method", ["POST", "GET", "DELETE"])
+async def test_chat_message_routes_enforce_ownership(
+    client: AsyncClient, db_session: AsyncSession, method: str
+) -> None:
+    owner = await create_user(db_session)
+    visitor = await create_user(db_session, email="visitor@example.com", username="visitor")
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+    owner_headers = {
+        "Authorization": f"Bearer {(await create_auth_session(db_session, owner)).access_token}"
+    }
+    visitor_headers = {
+        "Authorization": f"Bearer {(await create_auth_session(db_session, visitor)).access_token}"
+    }
+    chat = await client.post(
+        f"/api/v1/workspaces/{workspace.id}/chats", headers=owner_headers, json={}
+    )
+    assert chat.status_code == 201
+    path = f"/api/v1/chats/{chat.json()['id']}/messages"
+    payload = {"question": "A question"} if method == "POST" else None
+    assert (await client.request(method, path, json=payload)).status_code == 401
+    denied = await client.request(method, path, headers=visitor_headers, json=payload)
+    assert denied.status_code == 404
+    missing = await client.request(
+        method, f"/api/v1/chats/{uuid4()}/messages", headers=owner_headers, json=payload
+    )
+    assert missing.status_code == 404
