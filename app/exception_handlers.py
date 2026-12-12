@@ -86,10 +86,25 @@ async def handle_http_error(request: Request, exception: Exception) -> JSONRespo
 
 
 async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("Unhandled API exception during %s", request.method, exc_info=exc)
+    request_id = request.scope.get("state", {}).get("request_id", "-")
+
+    logger.error(
+        "Unhandled API exception",
+        exc_info=exc,
+        extra={
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": HTTPStatus.INTERNAL_SERVER_ERROR,
+        },
+    )
+
+    headers = {"X-Request-ID": request_id} if request_id != "-" else None
+
     return error_response(
         HTTPStatus.INTERNAL_SERVER_ERROR,
         ErrorResponse(detail="Internal server error"),
+        headers=headers,
     )
 
 

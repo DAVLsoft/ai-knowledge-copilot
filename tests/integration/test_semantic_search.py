@@ -431,7 +431,9 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     assert leaked.json()["answer"] == NO_RELEVANT_CONTEXT_ANSWER
 
     relevant = await client.post(
-        alice_chat, headers=alice_headers, json={**alice_payload, "question": "mobile team roadmap"}
+        alice_chat,
+        headers=alice_headers,
+        json={**alice_payload, "question": "mobile team roadmap"},
     )
     assert relevant.status_code == 200
 
@@ -440,12 +442,16 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     assert {citation["document_id"] for citation in citations} == {str(alice_doc)}
 
     forbidden = await client.post(
-        bob_chat, headers=alice_headers, json={**bob_payload, "question": "payroll budget"}
+        bob_chat,
+        headers=alice_headers,
+        json={**bob_payload, "question": "payroll budget"},
     )
     assert forbidden.status_code == 404
 
     own = await client.post(
-        bob_chat, headers=bob_headers, json={**bob_payload, "question": "payroll budget"}
+        bob_chat,
+        headers=bob_headers,
+        json={**bob_payload, "question": "payroll budget"},
     )
     assert own.status_code == 200
     assert {citation["document_id"] for citation in own.json()["citations"]} == {str(bob_doc)}
@@ -459,7 +465,9 @@ async def test_chat_api_isolates_workspaces_and_rejects_missing_gemini_token(
     monkeypatch.setattr(settings, "gemini_api_key", None)
 
     missing_token = await client.post(
-        alice_chat, headers=alice_headers, json={**alice_payload, "question": "mobile team roadmap"}
+        alice_chat,
+        headers=alice_headers,
+        json={**alice_payload, "question": "mobile team roadmap"},
     )
     assert missing_token.status_code == 503
     assert "GEMINI_API_KEY" in missing_token.json()["detail"]

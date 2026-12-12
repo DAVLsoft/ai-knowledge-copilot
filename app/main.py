@@ -9,8 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.deps import close_http_client, init_http_client
 from app.api.v1.router import api_router
 from app.core.config import settings
+from app.core.logging_utils import configure_logging
 from app.db.session import SessionLocal, engine
 from app.exception_handlers import register_exception_handlers
+from app.middleware.request_id import RequestIDMiddleware
 from app.middleware.upload_size import limit_upload_body
 from app.services.document import recover_stale_pending_documents
 
@@ -42,6 +44,8 @@ async def _periodic_document_recovery() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
+
     if settings.embedding_provider == "gemini" and not settings.has_gemini_api_key:
         logger.warning(
             "GEMINI_API_KEY is not configured. AI document ingestion and workspace chat "
@@ -89,9 +93,18 @@ def create_app() -> FastAPI:
             allow_origins=settings.backend_cors_origins,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type"],
-            expose_headers=["Retry-After"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-Request-ID",
+            ],
+            expose_headers=[
+                "Retry-After",
+                "X-Request-ID",
+            ],
         )
+
+    app.add_middleware(RequestIDMiddleware)
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)
     register_exception_handlers(app)

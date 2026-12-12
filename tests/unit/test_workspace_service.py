@@ -65,14 +65,20 @@ async def test_list_workspaces_with_sorting(
     session = make_session()
     owner_id = uuid4()
     now = datetime.now(UTC)
+
     workspace = Workspace(
-        id=uuid4(), name="Engineering", owner_id=owner_id, created_at=now, updated_at=now
+        id=uuid4(),
+        name="Engineering",
+        owner_id=owner_id,
+        created_at=now,
+        updated_at=now,
     )
 
     session.scalar.return_value = 1
-    result = MagicMock()
-    result.all.return_value = [(workspace, 2)]
-    session.execute.return_value = result
+
+    query_result = MagicMock()
+    query_result.all.return_value = [(workspace, 2)]
+    session.execute.return_value = query_result
 
     page = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
@@ -82,9 +88,12 @@ async def test_list_workspaces_with_sorting(
     )
 
     assert [(item.id, item.documents_count) for item in page.items] == [(workspace.id, 2)]
+    assert page.items[0].name == "Engineering"
     assert page.total == 1
+
     session.scalar.assert_awaited_once()
     session.execute.assert_awaited_once()
+    session.scalars.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -104,9 +113,10 @@ async def test_list_workspaces_search(
     owner_id = uuid4()
 
     session.scalar.return_value = expected_count
-    result = MagicMock()
-    result.all.return_value = []
-    session.execute.return_value = result
+
+    query_result = MagicMock()
+    query_result.all.return_value = []
+    session.execute.return_value = query_result
 
     page = await workspace_service.list_workspaces(
         cast(AsyncSession, session),
@@ -116,12 +126,15 @@ async def test_list_workspaces_search(
 
     assert page.items == []
     assert page.total == expected_count
+
     session.scalar.assert_awaited_once()
 
     if expected_count:
         session.execute.assert_awaited_once()
     else:
         session.execute.assert_not_awaited()
+
+    session.scalars.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -148,7 +161,11 @@ async def test_list_workspaces_returns_empty_page(
     assert page.items == []
     assert page.total == total
     assert page.offset == offset
+    assert page.limit == 50
+
+    session.scalar.assert_awaited_once()
     session.execute.assert_not_awaited()
+    session.scalars.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
