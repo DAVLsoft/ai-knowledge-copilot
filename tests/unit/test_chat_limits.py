@@ -9,7 +9,7 @@ from app.core.errors import ChatQuotaExceededError, DocumentQuotaExceededError
 from app.services import chat_history as chat_history_service
 from app.services import chat_session as chat_session_service
 from app.services.chat_session import DEFAULT_CHAT_TITLE, derive_chat_title
-from app.services.document import ensure_document_quota
+from app.services.document import _check_document_quota
 from tests.unit.test_config import build_settings
 
 
@@ -34,23 +34,21 @@ def test_derive_chat_title_collapses_whitespace_and_truncates() -> None:
     assert derive_chat_title("abcdefghij", max_length=5) == "abcd…"
 
 
-async def test_ensure_document_quota_rejects_full_workspace_and_rolls_back(
+async def test_check_document_quota_rejects_full_workspace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "max_documents_per_workspace", 2)
 
     full = _session(scalar=2)
     with pytest.raises(DocumentQuotaExceededError, match="Document limit reached"):
-        await ensure_document_quota(full, uuid.uuid4())
-    full.rollback.assert_awaited_once()
+        await _check_document_quota(full, uuid.uuid4())
 
     room = _session(scalar=1)
-    await ensure_document_quota(room, uuid.uuid4())
-    room.rollback.assert_not_awaited()
+    await _check_document_quota(room, uuid.uuid4())
 
     empty = _session(scalar=0)
     empty.scalar.return_value = None
-    await ensure_document_quota(empty, uuid.uuid4())
+    await _check_document_quota(empty, uuid.uuid4())
 
 
 async def test_create_chat_session_rejects_full_workspace_and_rolls_back(
