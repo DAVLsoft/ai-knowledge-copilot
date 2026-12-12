@@ -35,7 +35,7 @@ def make_session() -> MagicMock:
     session = MagicMock()
     session.add = MagicMock()
     session.execute = AsyncMock()
-    session.scalar = AsyncMock(return_value=0)
+    session.scalar = AsyncMock(return_value=None)
     session.delete = AsyncMock()
     session.flush = AsyncMock()
     session.commit = AsyncMock()

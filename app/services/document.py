@@ -11,6 +11,7 @@ from typing import Literal
 
 from fastapi import UploadFile
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -113,6 +114,16 @@ async def create_document(
         await ensure_document_quota(session, workspace.id)
 
         content, sha256_hash = await _read_upload(file)
+        duplicate_id = await session.scalar(
+            select(Document.id).where(
+                Document.workspace_id == workspace_id,
+                Document.sha256_hash == sha256_hash,
+            )
+        )
+
+        if duplicate_id is not None:
+            raise ConflictError("A document with the same content already exists in this workspace")
+
         await asyncio.to_thread(extract_segments_from_bytes, content, filename)
 
         storage_key = f"documents/{uuid.uuid4()}{file_extension}"
@@ -142,7 +153,7 @@ async def create_document(
             await session.flush()
             await session.refresh(document)
             await session.commit()
-        except Exception:
+        except Exception as exc:
             await session.rollback()
 
             try:
@@ -152,6 +163,17 @@ async def create_document(
                     "Failed to clean up file %s after database error",
                     storage_key,
                 )
+
+            if isinstance(exc, IntegrityError):
+                original = exc.orig
+                cause = getattr(original, "__cause__", None)
+                constraint_name = getattr(original, "constraint_name", None) or getattr(
+                    cause, "constraint_name", None
+                )
+                if constraint_name == "uq_documents_workspace_sha256":
+                    raise ConflictError(
+                        "A document with the same content already exists in this workspace"
+                    ) from exc
 
             raise
 
@@ -512,6 +534,7 @@ async def delete_document(
             Document.id == document_id,
             Workspace.owner_id == user_id,
         )
+        .with_for_update(of=Document)
     )
 
     document = result.scalar_one_or_none()

@@ -10,13 +10,15 @@ from typing import Any, NoReturn, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import UploadFile
 from httpx import AsyncClient
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.api.deps import get_ai_service, get_storage
 from app.core.config import settings
-from app.core.errors import ConflictError
+from app.core.errors import ConflictError, DocumentNotFoundError
 from app.main import app
 from app.models.document import Document, DocumentStatus
 from app.models.user import User
@@ -24,6 +26,8 @@ from app.services.ai import AIService
 from app.services.auth import create_auth_session
 from app.services.document import (
     MAX_FILE_SIZE,
+    create_document,
+    delete_document,
     recover_stale_pending_documents,
     retry_document,
 )
@@ -259,29 +263,117 @@ async def test_upload_document(
 
 
 @pytest.mark.usefixtures("worker_session")
-async def test_reuploading_identical_file_creates_separate_documents(
+async def test_duplicate_content_is_rejected_only_in_same_workspace(
     client: AsyncClient, db_session: AsyncSession, storage: LocalStorage
 ) -> None:
     user = await create_user(db_session)
     workspace = await create_workspace(db_session, owner_id=user.id)
+    other_workspace = await create_workspace(db_session, owner_id=user.id, name="Other workspace")
     login = await client.post("/api/v1/login", data={"username": user.email, "password": PASSWORD})
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     path = f"/api/v1/workspaces/{workspace.id}/documents"
     content = b"Identical document content"
 
-    for _ in range(2):
-        upload = await client.post(
-            path, headers=headers, files={"file": ("report.txt", content, "text/plain")}
-        )
-        assert upload.status_code == 201
+    first = await client.post(
+        path, headers=headers, files={"file": ("report.txt", content, "text/plain")}
+    )
+    assert first.status_code == 201
+
+    duplicate = await client.post(
+        path, headers=headers, files={"file": ("copy.txt", content, "text/plain")}
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {
+        "detail": "A document with the same content already exists in this workspace"
+    }
 
     result = await db_session.scalars(select(Document).where(Document.workspace_id == workspace.id))
     documents = result.all()
-    assert len(documents) == 2
-    assert {document.sha256_hash for document in documents} == {hashlib.sha256(content).hexdigest()}
-    assert len({document.file_path for document in documents}) == 2
-    for document in documents:
-        assert await storage.exists(document.file_path)
+    assert len(documents) == 1
+    document = documents[0]
+    assert document.sha256_hash == hashlib.sha256(content).hexdigest()
+    assert await storage.read(document.file_path) == content
+    assert list(storage.get_path("documents").iterdir()) == [storage.get_path(document.file_path)]
+
+    accepted = await client.post(
+        f"/api/v1/workspaces/{other_workspace.id}/documents",
+        headers=headers,
+        files={"file": ("copy.txt", content, "text/plain")},
+    )
+    assert accepted.status_code == 201
+    assert accepted.json()["id"] != first.json()["id"]
+
+
+async def test_database_rejects_duplicate_document_hash(db_session: AsyncSession) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    content_hash = hashlib.sha256(b"Identical content").hexdigest()
+    for filename in ("report.txt", "copy.txt"):
+        db_session.add(
+            Document(
+                workspace_id=workspace.id,
+                filename=filename,
+                file_path=f"documents/{filename}",
+                sha256_hash=content_hash,
+            )
+        )
+    with pytest.raises(IntegrityError, match="uq_documents_workspace_sha256"):
+        await db_session.flush()
+    await db_session.rollback()
+
+
+async def test_concurrent_upload_and_delete_keep_one_document_and_one_cleanup(
+    engine: AsyncEngine, storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    suffix = uuid.uuid4().hex[:12]
+    async with factory() as session:
+        user = await create_user(
+            session, email=f"dedup-{suffix}@example.com", username=f"dedup_{suffix}"
+        )
+        user_id = user.id
+        workspace = await create_workspace(session, owner_id=user_id)
+        workspace_id = workspace.id
+
+    async def upload(filename: str) -> Document:
+        async with factory() as session:
+            return await create_document(
+                session,
+                workspace_id,
+                user_id,
+                storage,
+                UploadFile(BytesIO(b"Identical content"), filename=filename),
+            )
+
+    try:
+        uploads = await asyncio.gather(upload("a.txt"), upload("b.txt"), return_exceptions=True)
+        documents = [result for result in uploads if isinstance(result, Document)]
+        assert len(documents) == 1
+        assert sum(isinstance(result, ConflictError) for result in uploads) == 1
+        document = documents[0]
+        assert list(storage.get_path("documents").iterdir()) == [
+            storage.get_path(document.file_path)
+        ]
+
+        remove = AsyncMock(wraps=storage.delete)
+        monkeypatch.setattr(storage, "delete", remove)
+
+        async def remove_document() -> None:
+            async with factory() as session:
+                await delete_document(session, document.id, user_id, storage)
+
+        outcomes = await asyncio.gather(
+            remove_document(), remove_document(), return_exceptions=True
+        )
+        assert outcomes.count(None) == 1
+        assert sum(isinstance(result, DocumentNotFoundError) for result in outcomes) == 1
+        remove.assert_awaited_once_with(document.file_path)
+        assert not await storage.exists(document.file_path)
+        async with factory() as session:
+            assert await session.get(Document, document.id) is None
+    finally:
+        async with factory.begin() as session:
+            await session.execute(delete(User).where(User.id == user_id))
 
 
 @pytest.mark.usefixtures("worker_session")
@@ -385,13 +477,15 @@ async def test_upload_document_ingestion_error_and_retry(
 
 
 @pytest.mark.parametrize(
-    ("document_status", "owned", "expected_status"),
+    ("document_status", "owned", "processing_token", "expected_status"),
     [
-        (None, True, 404),
-        (DocumentStatus.FAILED, False, 404),
-        (DocumentStatus.PENDING, True, 409),
-        (DocumentStatus.PROCESSED, True, 409),
+        (None, True, None, 404),
+        (DocumentStatus.FAILED, False, None, 404),
+        (DocumentStatus.PENDING, True, None, 409),
+        (DocumentStatus.PENDING, True, uuid.uuid4(), 409),
+        (DocumentStatus.PROCESSED, True, None, 409),
     ],
+    ids=["missing", "foreign", "pending", "processing", "processed"],
 )
 async def test_retry_document_rejected(
     client: AsyncClient,
@@ -399,6 +493,7 @@ async def test_retry_document_rejected(
     monkeypatch: pytest.MonkeyPatch,
     document_status: DocumentStatus | None,
     owned: bool,
+    processing_token: uuid.UUID | None,
     expected_status: int,
 ) -> None:
     user = await create_user(db_session)
@@ -417,6 +512,7 @@ async def test_retry_document_rejected(
                 filename="report.txt",
                 file_path="report.txt",
                 status=document_status,
+                processing_token=processing_token,
             )
         )
         await db_session.commit()

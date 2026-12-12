@@ -2,7 +2,7 @@ import uuid
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, Enum, ForeignKey, String, Uuid
+from sqlalchemy import BigInteger, Enum, ForeignKey, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
@@ -20,6 +20,13 @@ class DocumentStatus(StrEnum):
 
 class Document(TimestampMixin, Base):
     __tablename__ = "documents"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "sha256_hash",
+            name="uq_documents_workspace_sha256",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid,
