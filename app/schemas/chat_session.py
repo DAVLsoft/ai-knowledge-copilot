@@ -4,14 +4,18 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-ChatTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+ChatTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 
 
 class ChatSessionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: ChatTitle | None = None
 
 
 class ChatSessionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: ChatTitle
 
 

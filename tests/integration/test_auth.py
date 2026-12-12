@@ -85,6 +85,20 @@ async def test_register_creates_user(client: AsyncClient, db_session: AsyncSessi
     assert login.json()["user"]["full_name"] is None
 
 
+async def test_register_rejects_unexpected_fields(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    email = "unexpected-field@example.com"
+    response = await client.post(
+        "/api/v1/register",
+        json={"email": email, "username": "newuser", "password": PASSWORD, "is_active": False},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["details"] == [{"loc": ["body", "is_active"], "type": "extra_forbidden"}]
+    assert await db_session.scalar(select(User.id).where(User.email == email)) is None
+
+
 @pytest.mark.parametrize(
     "second_payload",
     [

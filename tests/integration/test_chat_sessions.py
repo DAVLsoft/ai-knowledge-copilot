@@ -60,6 +60,49 @@ async def test_chat_session_crud_with_ownership(
     assert (await db_session.scalars(messages)).all() == []
 
 
+async def test_chat_session_title_length_and_unexpected_fields(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    owner = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=owner.id)
+    tokens = await create_auth_session(db_session, owner)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+    base = f"/api/v1/workspaces/{workspace.id}"
+    chats_path = f"{base}/chats"
+    title = "x" * 255
+
+    too_long = await client.post(chats_path, headers=headers, json={"title": title + "x"})
+    assert too_long.status_code == 422
+    assert too_long.json()["details"] == [{"loc": ["body", "title"], "type": "string_too_long"}]
+
+    created = await client.post(chats_path, headers=headers, json={"title": title})
+    assert created.status_code == 201
+    assert created.json()["title"] == title
+    chat_id = created.json()["id"]
+    chat_path = f"/api/v1/chats/{chat_id}"
+
+    too_long = await client.patch(chat_path, headers=headers, json={"title": title + "x"})
+    assert too_long.status_code == 422
+    assert too_long.json()["details"] == [{"loc": ["body", "title"], "type": "string_too_long"}]
+
+    for method, path, payload in (
+        ("POST", chats_path, {"title": "New chat"}),
+        ("PATCH", chat_path, {"title": "Renamed chat"}),
+        ("POST", f"{base}/chat", {"chat_id": chat_id, "question": "Guide?"}),
+    ):
+        rejected = await client.request(
+            method, path, headers=headers, json={**payload, "unexpected": True}
+        )
+        assert rejected.status_code == 422
+        assert rejected.json()["details"] == [
+            {"loc": ["body", "unexpected"], "type": "extra_forbidden"}
+        ]
+
+    renamed = await client.patch(chat_path, headers=headers, json={"title": "y" * 255})
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "y" * 255
+
+
 async def test_chat_sessions_autotitle_from_first_prompt_and_separate_messages(
     client: AsyncClient, db_session: AsyncSession
 ) -> None:

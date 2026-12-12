@@ -1,6 +1,14 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, EmailStr, Field, SecretStr, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    SecretStr,
+    field_validator,
+)
 
 from app.schemas.user import UserRead
 
@@ -15,6 +23,8 @@ Password = Annotated[SecretStr, Field(min_length=1), AfterValidator(validate_pas
 
 
 class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr = Field(max_length=320)
     username: str = Field(min_length=1, max_length=150)
     password: Annotated[Password, Field(min_length=8)]
