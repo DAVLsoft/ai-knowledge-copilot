@@ -14,6 +14,7 @@ import app.services.document as document_service
 from app.core.errors import (
     DocumentNotFoundError,
     FileTooLargeError,
+    UnprocessableEntityError,
     UnsupportedFileTypeError,
     WorkspaceNotFoundError,
 )
@@ -630,6 +631,34 @@ async def test_retry_document_clears_processing_token(
     session.refresh.assert_awaited_once_with(document)
     session.commit.assert_awaited_once()
     session.rollback.assert_not_awaited()
+
+
+async def test_create_document_rejects_long_filename_before_reading_file(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace: MagicMock,
+    session: MagicMock,
+    storage: StorageBackend,
+) -> None:
+    file = make_file("x" * 252 + ".txt")
+    read = AsyncMock()
+    monkeypatch.setattr(file, "read", read)
+    monkeypatch.setattr(document_service, "get_workspace", AsyncMock(return_value=workspace))
+    save = AsyncMock()
+    monkeypatch.setattr(storage, "save", save)
+
+    with pytest.raises(UnprocessableEntityError, match="Filename must not exceed 255 characters"):
+        await document_service.create_document(
+            session=cast(AsyncSession, session),
+            workspace_id=workspace.id,
+            user_id=uuid.uuid4(),
+            storage=storage,
+            file=file,
+        )
+
+    read.assert_not_awaited()
+    save.assert_not_awaited()
+    session.add.assert_not_called()
+    assert file.file.closed
 
 
 async def test_create_document_unsupported_file_type(

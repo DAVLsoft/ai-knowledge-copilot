@@ -20,6 +20,7 @@ router = APIRouter(
 @router.get("", response_model=list[UserRead])
 async def list_users(
     session: SessionDep,
+    _current_user: CurrentUser,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> Sequence[User]:
@@ -34,7 +35,11 @@ async def get_user_profile(current_user: CurrentUser) -> User:
 @router.get(
     "/{user_id}", response_model=UserRead, responses=documented_errors(HTTPStatus.NOT_FOUND)
 )
-async def get_user(user_id: UUID, session: SessionDep) -> User:
+async def get_user(
+    user_id: UUID,
+    session: SessionDep,
+    _current_user: CurrentUser,
+) -> User:
     user = await user_service.get_user(session, user_id)
     if user is None:
         raise NotFoundError("User not found")

@@ -32,6 +32,7 @@ from app.services.document import (
     retry_document,
 )
 from app.services.storage import LocalStorage
+from tests.fakes.storage import FakeStorage
 from tests.integration.factories import PASSWORD, create_user, create_workspace
 from tests.unit.document_builders import build_pdf_bytes
 
@@ -64,6 +65,58 @@ def worker_session(
         join_transaction_mode="create_savepoint",
     )
     monkeypatch.setattr("app.services.document.SessionLocal", factory)
+
+
+@pytest.mark.usefixtures("worker_session")
+async def test_upload_and_retry_rate_limits_are_independent(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    fake_storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "document_upload_rate_limit", 1)
+    monkeypatch.setattr(settings, "document_retry_rate_limit", 1)
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    tokens = await create_auth_session(db_session, user)
+    headers = {"Authorization": f"Bearer {tokens.access_token}"}
+
+    retryable = [
+        Document(
+            workspace_id=workspace.id,
+            filename=f"{name}.txt",
+            file_path=f"documents/{name}.txt",
+            status=DocumentStatus.FAILED,
+        )
+        for name in ("first", "second")
+    ]
+    db_session.add_all(retryable)
+    await db_session.commit()
+    first_id, second_id = (document.id for document in retryable)
+    for document in retryable:
+        await fake_storage.save(document.file_path, b"Retry document")
+
+    path = f"/api/v1/workspaces/{workspace.id}/documents"
+    for filename, expected in (("original.txt", 201), ("blocked.txt", 429)):
+        response = await client.post(
+            path, headers=headers, files={"file": (filename, b"Test document", "text/plain")}
+        )
+        assert response.status_code == expected
+    assert response.json() == {"detail": "Too many requests. Try again later."}
+    assert len(fake_storage.files) == 3
+    assert (
+        await db_session.scalar(select(Document.id).where(Document.filename == "blocked.txt"))
+        is None
+    )
+
+    for document_id, expected in ((first_id, 202), (second_id, 429)):
+        response = await client.post(f"/api/v1/documents/{document_id}/retry", headers=headers)
+        assert response.status_code == expected
+    assert response.json() == {"detail": "Too many requests. Try again later."}
+    assert (
+        await db_session.scalar(select(Document.status).where(Document.id == second_id))
+        == DocumentStatus.FAILED
+    )
 
 
 async def test_upload_stops_reading_oversized_request(client: AsyncClient) -> None:
@@ -179,6 +232,41 @@ async def test_upload_does_not_lock_workspace_during_storage_write(
         await asyncio.gather(first, return_exceptions=True)
         async with factory.begin() as session:
             await session.execute(delete(User).where(User.id == user_id))
+
+
+@pytest.mark.usefixtures("worker_session")
+async def test_upload_filename_length_boundary(
+    client: AsyncClient, db_session: AsyncSession, storage: LocalStorage
+) -> None:
+    user = await create_user(db_session)
+    workspace = await create_workspace(db_session, owner_id=user.id)
+    login = await client.post("/api/v1/login", data={"username": user.email, "password": PASSWORD})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    path = f"/api/v1/workspaces/{workspace.id}/documents"
+
+    rejected = await client.post(
+        path,
+        headers=headers,
+        files={"file": ("x" * 252 + ".txt", b"Example document", "text/plain")},
+    )
+    assert rejected.status_code == 422
+    assert rejected.json() == {"detail": "Filename must not exceed 255 characters"}
+    assert (
+        await db_session.scalar(select(Document.id).where(Document.workspace_id == workspace.id))
+        is None
+    )
+    assert not storage.get_path("documents").exists()
+
+    filename = "x" * 251 + ".txt"
+    accepted = await client.post(
+        path, headers=headers, files={"file": (filename, b"Example document", "text/plain")}
+    )
+    assert accepted.status_code == 201
+    assert accepted.json()["filename"] == filename
+    document = await db_session.get(Document, uuid.UUID(accepted.json()["id"]))
+    assert document is not None
+    assert document.filename == filename
+    assert document.file_path.endswith(".txt")
 
 
 @pytest.mark.usefixtures("worker_session")
@@ -1210,7 +1298,17 @@ async def test_upload_document_commit_error(
     )
     access_token = login.json()["access_token"]
 
-    async def failing_commit() -> NoReturn:
+    commit = db_session.commit
+    save = AsyncMock(wraps=storage.save)
+    monkeypatch.setattr(storage, "save", save)
+    attempts = 0
+
+    async def failing_commit() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await commit()  # Persist the rate-limit counter before failing the document write.
+            return
         raise RuntimeError("Database commit failed")
 
     monkeypatch.setattr(db_session, "commit", failing_commit)
@@ -1228,6 +1326,7 @@ async def test_upload_document_commit_error(
     documents_dir = storage.get_path("documents")
     assert not documents_dir.exists() or not any(documents_dir.iterdir())
 
+    save.assert_awaited_once()
     rollback_mock.assert_awaited_once()
 
 

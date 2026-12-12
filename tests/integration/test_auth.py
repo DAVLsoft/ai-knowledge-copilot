@@ -85,6 +85,20 @@ async def test_register_creates_user(client: AsyncClient, db_session: AsyncSessi
     assert login.json()["user"]["full_name"] is None
 
 
+async def test_register_rejects_unexpected_fields(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    email = "unexpected-field@example.com"
+    response = await client.post(
+        "/api/v1/register",
+        json={"email": email, "username": "newuser", "password": PASSWORD, "is_active": False},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["details"] == [{"loc": ["body", "is_active"], "type": "extra_forbidden"}]
+    assert await db_session.scalar(select(User.id).where(User.email == email)) is None
+
+
 @pytest.mark.parametrize(
     "second_payload",
     [
@@ -329,6 +343,36 @@ async def test_refresh_rotates_tokens(
     assert new_session.token_hash == hash_refresh_token(new_refresh_token)
     assert new_session.consumed_at is None
     assert new_session.revoked_at is None
+
+
+async def test_refresh_rejects_inactive_user_without_rotating_token(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(db_session)
+    tokens = await create_auth_session(db_session, user)
+
+    user.is_active = False
+    await db_session.commit()
+
+    response = await client.post(
+        "/api/v1/refresh",
+        headers={"Cookie": f"refresh_token={tokens.refresh_token}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid refresh token"
+
+    refresh_session = await db_session.scalar(
+        select(RefreshSession).where(
+            RefreshSession.token_hash == hash_refresh_token(tokens.refresh_token)
+        )
+    )
+
+    assert refresh_session is not None
+    assert refresh_session.consumed_at is None
+    assert refresh_session.replaced_by_token_id is None
+    assert refresh_session.revoked_at is None
 
 
 async def test_reusing_old_refresh_token_revokes_session(
@@ -609,6 +653,34 @@ async def test_refresh_rejects_unknown_and_expired_tokens(
     )
 
 
+async def test_refresh_rate_limit_blocks_rotation(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "auth_refresh_rate_limit", 2)
+    user = await create_user(db_session)
+    tokens = await create_auth_session(db_session, user)
+
+    assert (await client.post("/api/v1/refresh")).status_code == 401
+    refreshed = await client.post(
+        "/api/v1/refresh", headers={"Cookie": f"refresh_token={tokens.refresh_token}"}
+    )
+    assert refreshed.status_code == 200
+    replacement = refreshed.cookies["refresh_token"]
+
+    blocked = await client.post(
+        "/api/v1/refresh", headers={"Cookie": f"refresh_token={replacement}"}
+    )
+    assert blocked.status_code == 429
+    assert blocked.json() == {"detail": "Too many requests. Try again later."}
+    assert "set-cookie" not in blocked.headers
+
+    stored = await db_session.scalar(
+        select(RefreshSession).where(RefreshSession.token_hash == hash_refresh_token(replacement))
+    )
+    assert stored is not None
+    assert stored.consumed_at is None
+
+
 async def test_refresh_rejects_missing_cookie(
     client: AsyncClient,
 ) -> None:
@@ -669,13 +741,54 @@ async def test_logout_rejects_missing_cookie(
     assert response.json()["detail"] == "Refresh token is missing"
 
 
-async def test_logout_rejects_invalid_cookie(
+@pytest.mark.parametrize(
+    "case",
+    ["unknown", "expired", "revoked"],
+    ids=["unknown-token", "expired-token", "revoked-token"],
+)
+async def test_logout_clears_cookie_for_unusable_refresh_token(
     client: AsyncClient,
+    db_session: AsyncSession,
+    case: str,
 ) -> None:
+    refresh_token = create_refresh_token()
+
+    if case != "unknown":
+        user = await create_user(db_session)
+        tokens = await create_auth_session(db_session, user)
+        refresh_token = tokens.refresh_token
+
+        refresh_session = await db_session.scalar(
+            select(RefreshSession).where(
+                RefreshSession.token_hash == hash_refresh_token(refresh_token)
+            )
+        )
+        assert refresh_session is not None
+
+        if case == "expired":
+            refresh_session.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        else:
+            refresh_session.revoked_at = datetime.now(UTC)
+
+        await db_session.commit()
+
     response = await client.post(
         "/api/v1/logout",
-        headers={"Cookie": "refresh_token=invalid-token"},
+        headers={"Cookie": f"refresh_token={refresh_token}"},
     )
 
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Invalid refresh token"
+    expected_status = 401 if case == "unknown" else 204
+    assert response.status_code == expected_status
+
+    if case == "unknown":
+        assert response.json() == {"detail": "Invalid refresh token"}
+
+    deletion_cookie = next(
+        header
+        for header in response.headers.get_list("set-cookie")
+        if header.startswith("refresh_token=")
+    )
+
+    assert "max-age=0" in deletion_cookie.lower()
+    assert f"path={settings.auth_refresh_cookie_path}" in deletion_cookie.lower()
+    assert "httponly" in deletion_cookie.lower()

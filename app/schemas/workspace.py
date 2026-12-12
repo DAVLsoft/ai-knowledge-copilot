@@ -49,6 +49,8 @@ class WorkspaceListItem(WorkspaceRead):
 
 
 class ChatRequest(ChatMessageCreate):
+    model_config = ConfigDict(extra="forbid")
+
     chat_id: UUID
 
 
